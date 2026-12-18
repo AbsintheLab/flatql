@@ -28,7 +28,10 @@ new D-xx entry.
    - `git branch --no-merged main --list 'feat/*'` is empty. The previous spec's branch
      must be merged by the user before a new spec starts.
    Then `git switch main && git pull --ff-only` and `git switch -c feat/NNN-<slug>`.
-   Every spec file of this feature lives on that branch.
+   `<slug>` is 3 to 6 kebab-case words that say what the spec delivers, for example
+   `feat/002-flatbuffers-wire-encode-decode`, never a bare label like `feat/002-wire`.
+   The spec folder uses the same `NNN-<slug>`. Every spec file of this feature lives
+   on that branch.
 1. **Scope.** Restate the feature in two sentences. List the FR/NFR IDs it covers.
    A feature should fit in one `internal/` package or one public file. If it does not,
    propose a split and ask.
@@ -60,11 +63,15 @@ new D-xx entry.
 
 Each stage depends on the previous one:
 
-`001-reflection` (struct and Perform analysis) → `002-wire` (FlatBuffers encode,
-bounds-checked decode) → `003-query` (request document, validation, limits, plan cache)
-→ `004-execution` (executor, batched fields, memoization, errors) → `005-engine`
-(Engine, Config, registration, ServeHTTP, FastHTTP) → `006-flatqltest`
-(AssertCompatible, FBS).
+1. `001-reflection`: struct and Perform analysis (done).
+2. `002-flatbuffers-wire-encode-decode`: FlatBuffers encoding and bounds-checked
+   decoding.
+3. `003-query-document-validation-limits`: request document, validation, limits, plan
+   cache.
+4. `004-batched-execution-and-errors`: executor, batched fields, memoization, errors.
+5. `005-engine-registration-and-handlers`: Engine, Config, registration, ServeHTTP,
+   FastHTTP.
+6. `006-schema-export-and-compat-tests`: `FBS()` and `AssertCompatible`.
 
 ## Rules
 

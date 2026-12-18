@@ -17,7 +17,8 @@ generation and no client SDK.
 ## 2. Scope
 
 In scope (v1): queries, mutations, variables, fragments, `@include`/`@skip`, operation
-batching, file upload as bytes, net/http, Gin, Fiber v3 and fasthttp adapters.
+batching, file upload as bytes, mounting on net/http, Gin, Fiber v3 and fasthttp
+(D-08).
 
 Out of scope (v1): subscriptions, aliases, unions/interfaces, code generation, client
 SDKs, persisted-query allowlist, HTTP response caching, multipart requests, built-in
@@ -174,3 +175,4 @@ middleware, logging, metrics and tracing.
 - **D-08** The engine itself is the handler (`ServeHTTP`, `FastHTTP`); no adapters.
 - **D-09** Operations are the user's existing use cases (`Perform(ctx, I) O`).
 - **D-10** No parallel field execution in v1.
+- **D-11** Scope wording aligned with D-08: mounting, not adapters (2026-12-18).

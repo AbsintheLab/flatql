@@ -73,5 +73,19 @@ Result: PASS | FAIL
 - <each failure: what, where (file:line), which criterion or requirement>
 ```
 
-On PASS, set the spec status to `Validated`. On FAIL, leave it `Built`, list the
-findings, and tell the user to run `sdd-build` on them.
+On FAIL, leave the status `Built`, list the findings, tell the user to run
+`sdd-build` on them, and stop: nothing is committed.
+
+## Commit and push (PASS only)
+
+1. Set the spec status to `Validated`.
+2. Confirm the branch is `feat/NNN-<slug>`, never `main`.
+3. Stage the spec's work: its `internal/` or root files, `docs/specs/NNN-<slug>/` and
+   any doc the spec changed. Never stage secrets or files outside the spec.
+4. Commit with a Conventional Commits message in English, for example
+   `feat: add reflection analysis (001)`. The user's git identity is the author and
+   committer. No `Co-Authored-By` or any other co-author line (CLAUDE.md).
+5. `git push -u origin feat/NNN-<slug>`.
+6. Tell the user to open the pull request and merge it into `main` with a merge
+   commit (or delete the local branch after a squash merge), because the next
+   `sdd-plan` refuses to start while the branch is unmerged.

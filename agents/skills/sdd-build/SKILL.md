@@ -12,7 +12,10 @@ spec proves wrong the build stops instead of quietly diverging.
 
 1. Read `CLAUDE.md`, `docs/requirements.md`, `docs/syntax.md` and the spec folder
    (`spec.md`, `plan.md`, `tasks.md`).
-2. Refuse to start unless the spec status is `Approved`. Point the user to `sdd-plan`.
+2. Refuse to start unless the spec status is `Approved`, or it is `Built` with a
+   `validation.md` whose result is `FAIL`. In that fix mode, work only on the listed
+   findings, each with the Red/Green/Check loop below; `sdd-validate` rewrites the
+   report. Otherwise point the user to `sdd-plan`.
 3. **Git gate.** `sdd-plan` created `feat/NNN-<slug>`. Switch to it if needed, and stop
    and ask the user when any check fails:
    - the branch `feat/NNN-<slug>` exists;
@@ -53,8 +56,6 @@ Never patch around the spec silently. Spec drift is a bug.
 
 1. All tasks ticked and all checks clean.
 2. Set the spec status to `Built`.
-3. Tell the user the next steps, in order: run `sdd-validate`; on PASS, commit, push,
-   open the pull request and merge it into `main`. The next `sdd-build` refuses to start
-   until `feat/NNN-<slug>` is merged.
-4. Never commit, push, open or merge a pull request. The user is the sole author and
-   does all of it.
+3. Tell the user to run `sdd-validate`. On PASS it commits and pushes the branch; the
+   user opens the pull request and merges it into `main`.
+4. Never commit or push here: only a passing `sdd-validate` does.

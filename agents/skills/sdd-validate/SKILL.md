@@ -82,10 +82,61 @@ On FAIL, leave the status `Built`, list the findings, tell the user to run
 2. Confirm the branch is `feat/NNN-<slug>`, never `main`.
 3. Stage the spec's work: its `internal/` or root files, `docs/specs/NNN-<slug>/` and
    any doc the spec changed. Never stage secrets or files outside the spec.
-4. Commit with a Conventional Commits message in English, for example
-   `feat: add reflection analysis (001)`. The user's git identity is the author and
-   committer. No `Co-Authored-By` or any other co-author line (CLAUDE.md).
-5. `git push -u origin feat/NNN-<slug>`.
-6. Tell the user to open the pull request and merge it into `main` with a merge
-   commit (or delete the local branch after a squash merge), because the next
-   `sdd-plan` refuses to start while the branch is unmerged.
+4. Write `docs/specs/NNN-<slug>/pull-request.md` from the template below, filled with
+   real content from the spec, the diff and the validation. Stage it too.
+5. Commit with a Conventional Commits subject in English, for example
+   `feat: add reflection analysis for types and use cases (001)`, and a body with one
+   line per change. The user's git identity is the author and committer. No
+   `Co-Authored-By`, co-author line or Claude attribution, in the commit or the pull
+   request (CLAUDE.md).
+6. `git push -u origin feat/NNN-<slug>`.
+7. If `gh` is installed, run
+   `gh pr create --base main --title "<commit subject>" --body-file docs/specs/NNN-<slug>/pull-request.md`.
+   Otherwise print the description so the user can paste it.
+8. Tell the user to merge into `main` with a merge commit (or delete the local branch
+   after a squash merge), because the next `sdd-plan` refuses to start while the
+   branch is unmerged.
+
+## Template: pull-request.md
+
+Every section is required. Write "none" rather than dropping a section.
+
+```markdown
+## Summary
+<what the spec delivers and why it matters for flatQL, 2 to 4 sentences>
+
+## Spec
+- Spec: `docs/specs/NNN-<slug>/spec.md`
+- Covers: FR-xx, NFR-xx
+- Validation: `docs/specs/NNN-<slug>/validation.md`
+
+## Changes
+- `path/file.go`: <what it does and why> (one line per file or package)
+
+## Design decisions
+- <choices made in the plan or during the build, with the reason>
+
+## Deviations and fixes
+- <plan changes, spec deviations, validation findings and how they were resolved>
+
+## Acceptance criteria
+<N>/<N> PASS. The table is in validation.md.
+
+## Quality gates
+| Gate | Result |
+|------|--------|
+| gofmt | PASS |
+| go vet | PASS |
+| staticcheck | PASS |
+| go test -race | PASS |
+| coverage | 98.5% |
+| fuzz | PASS or N/A with the reason |
+| Gin/Fiber dependencies | none |
+
+## How to review
+- Start with <file>, then <file>.
+- `go test -race ./...`
+
+## Risks and follow-ups
+- <known limits, warnings left open, work for later specs>
+```

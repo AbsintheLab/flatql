@@ -10,6 +10,7 @@ import (
 
 // Operation is a registered use case: a query, a mutation or a field resolver.
 type Operation struct {
+	ID           uint16 // slot in the root data table: registration order per root type; 0 for resolvers
 	Name         string
 	Perform      reflect.Value // bound Perform method
 	Input        reflect.Type
@@ -42,6 +43,9 @@ func (s *Schema) addRoot(ops map[string]*Operation, kind, name string, useCase a
 	if _, ok := ops[name]; ok {
 		return fmt.Errorf("%s %q is already registered", kind, name)
 	}
+	if len(ops) > maxSlotID {
+		return fmt.Errorf("%s %q: no slot left, slot ids end at %d", kind, name, maxSlotID)
+	}
 
 	var added []reflect.Type
 	op, err := s.root(name, useCase, &added)
@@ -49,6 +53,7 @@ func (s *Schema) addRoot(ops map[string]*Operation, kind, name string, useCase a
 		s.drop(added)
 		return fmt.Errorf("%s %q: %w", kind, name, err)
 	}
+	op.ID = uint16(len(ops))
 	ops[name] = op
 	return nil
 }

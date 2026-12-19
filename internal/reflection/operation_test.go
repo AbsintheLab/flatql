@@ -271,3 +271,30 @@ func TestAddFieldErrors(t *testing.T) {
 		t.Errorf("User fields = %d after a failed AddField, want 4", n)
 	}
 }
+
+func TestOperationIDs(t *testing.T) {
+	s := New()
+	for _, n := range []string{"a", "b", "c"} {
+		if err := s.AddQuery(n, GetUser{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.AddQuery("bad name", GetUser{}); err == nil {
+		t.Fatal("want error") // a failed registration takes no ID
+	}
+	if err := s.AddQuery("d", GetUser{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddMutation("m", GetUser{}); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]uint16{"a": 0, "b": 1, "c": 2, "d": 3}
+	for n, id := range want {
+		if got := s.Queries[n].ID; got != id {
+			t.Errorf("query %s id = %d, want %d", n, got, id)
+		}
+	}
+	if got := s.Mutations["m"].ID; got != 0 {
+		t.Errorf("mutation id = %d, want 0 (independent from queries)", got)
+	}
+}

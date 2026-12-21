@@ -61,6 +61,9 @@ func (e *encoder) table(p *reflection.Plan, v reflect.Value, sel []Selection, pa
 		if err != nil {
 			return 0, err
 		}
+		if !fv.IsValid() {
+			continue // a lookup marks a failed resolver field absent; its error is reported elsewhere
+		}
 		entries = append(entries, entry{id: f.ID, typ: &f.Type, optional: f.Optional, value: fv, children: s.Children, path: fpath})
 	}
 	return e.object(entries)

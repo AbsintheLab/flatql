@@ -188,3 +188,7 @@ middleware, logging, metrics and tracing.
   schema is never served unless the user registers a query that returns it. `.fbs`
   output uses namespace `flatql` for library tables and `api` for user types, and the
   compatibility lock is that text (2026-12-21).
+- **D-16** Test layout: unit tests stay beside the code (`x.go`, `x_test.go`), and so
+  do benchmarks. Fuzz tests live in `tests/fuzz` and use exported APIs only, internal
+  packages included. Load tests live in `tests/loadtest` behind the build tag `load`,
+  so `go test ./...` stays fast (2026-12-21).

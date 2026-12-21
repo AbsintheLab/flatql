@@ -90,3 +90,48 @@ func TestFixture(t *testing.T) {
 		}
 	}
 }
+
+func TestData(t *testing.T) {
+	// batch builds Batch{responses: [Response{data: {x: 1}?}...]}, one entry per bool.
+	batch := func(withData ...bool) []byte {
+		b := flatbuffers.NewBuilder(0)
+		resps := make([]flatbuffers.UOffsetT, len(withData))
+		for i, has := range withData {
+			var data flatbuffers.UOffsetT
+			if has {
+				b.StartObject(1)
+				b.PrependInt32Slot(0, 1, 0)
+				data = b.EndObject()
+			}
+			b.StartObject(2)
+			if has {
+				b.PrependUOffsetTSlot(0, data, 0)
+			}
+			resps[i] = b.EndObject()
+		}
+		b.StartVector(flatbuffers.SizeUOffsetT, len(resps), flatbuffers.SizeUOffsetT)
+		for i := len(resps) - 1; i >= 0; i-- {
+			b.PrependUOffsetT(resps[i])
+		}
+		vec := b.EndVector(len(resps))
+		b.StartObject(1)
+		b.PrependUOffsetTSlot(0, vec, 0)
+		b.Finish(b.EndObject())
+		return b.FinishedBytes()
+	}
+
+	data, err := testbody.Data(batch(true))
+	if err != nil || data.GetInt32Slot(testbody.Slot(0), 0) != 1 {
+		t.Fatalf("data %v: %v", data, err)
+	}
+	for name, buf := range map[string][]byte{
+		"short":         {1, 2},
+		"no responses":  batch(),
+		"two responses": batch(true, true),
+		"no data":       batch(false),
+	} {
+		if _, err := testbody.Data(buf); err == nil {
+			t.Errorf("%s: want error", name)
+		}
+	}
+}

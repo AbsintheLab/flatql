@@ -26,7 +26,8 @@ Refuse unless the spec status is `Built`.
    - `go test -race ./...`
    - `go test -coverprofile=coverage.out ./... && go tool cover -func=coverage.out`:
      total at least 90% (NFR-05)
-   - every `FuzzXxx` of the spec: `go test -run=^$ -fuzz=^FuzzXxx$ -fuzztime=30s`
+   - every `FuzzXxx` of the spec, all in `tests/fuzz` (D-16):
+     `go test ./tests/fuzz -run=^$ -fuzz=^FuzzXxx$ -fuzztime=30s`
 4. **Dependencies.** `go list -deps ./...` from the module root shows no Gin or Fiber
    package (NFR-02).
 5. **Drift.** Exported identifiers match `docs/syntax.md`; nothing extra is exported.

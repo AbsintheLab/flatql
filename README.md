@@ -135,6 +135,22 @@ JSON, and internal error messages are shown. Keep it off in production.
 - **Authorization.** The binary format adds friction against scraping and automated
   probing. It is not a security boundary: check permissions in your use cases.
 
+## Testing
+
+Unit tests and benchmarks sit beside the code they cover (`x.go`, `x_test.go`).
+Fuzz and load tests have their own folders:
+
+```sh
+go test -race ./...                                   # unit tests, fuzz seeds included
+go test -run='^$' -bench=. -benchmem ./...            # benchmarks
+go test ./tests/fuzz -run='^$' -fuzz='^FuzzParse$' -fuzztime=30s   # one fuzz target
+go test -tags load ./tests/loadtest -v                # load test, 10s per run, 32 clients
+go test -tags load ./tests/loadtest -v -duration=30s -clients=64
+```
+
+The fuzz targets are `FuzzParse`, `FuzzDecode` and `FuzzServeHTTP`. The load test
+runs only with the build tag `load`.
+
 ## Documentation
 
 - [Requirements](docs/requirements.md)

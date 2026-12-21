@@ -16,7 +16,6 @@ e := flatql.Default() // New with safe defaults
 
 e := flatql.New(flatql.Config{
     DevMode:       false,               // JSON fallback + internal error messages
-    Introspection: false,
     MaxDepth:      10,
     MaxSelections: 500,
     MaxBatch:      10,                  // operations per request
@@ -27,7 +26,8 @@ e := flatql.New(flatql.Config{
 ```
 
 Zero values in `Config` mean "use the default", so `New(flatql.Config{})` equals
-`Default()`.
+`Default()`. An invalid value (negative, `MaxDepth` above 30) makes `New` panic at
+startup. `Introspection` joins `Config` with the spec that implements it (D-12).
 
 ## 3. Registering operations
 
@@ -70,6 +70,13 @@ Rules, all duck-typed (the library imports nothing from the user's project):
 - The **input** type `I` defines the operation arguments.
 - The **result** is the output field named `Data`.
 - The **error** comes from the output method `Failed() error`. A nil error means success.
+- A success status comes from an optional output method `HTTPStatus() int`, for
+  example 201 for a creation (D-13):
+
+  ```go
+  func (CreateUserUseCaseOutput) HTTPStatus() int { return http.StatusCreated }
+  ```
+
 - The RFC 9457 members are read from the error's json tags `type`, `title`, `status`,
   `detail`, `instance`. Any other error becomes a generic 500 problem; its message is
   shown only in dev mode.
@@ -135,6 +142,25 @@ http.Handle("/wire", e)                        // e implements http.Handler
 r.POST("/wire", gin.WrapH(e))                  // Gin
 app.Post("/wire", e.FastHTTP)                  // Fiber v3
 fasthttp.ListenAndServe(":8080", e.FastHTTP)   // fasthttp
+```
+
+The response is always the envelope, with `Content-Type:
+application/vnd.flatql+flatbuffers` (or `application/json` in dev mode when `Accept`
+asks for it). The HTTP status follows it (D-13):
+
+| Situation | Status |
+|---|---|
+| No errors | 200, or the 2xx `HTTPStatus()` shared by every successful root field |
+| Errors and data (partial) | 200 |
+| No data, one shared error status | that status, e.g. 404 from `flatql.NotFound` |
+| No data, mixed statuses | 500 with a 5xx among them, else 400 |
+| Not POST | 405 |
+| Context done | 503 |
+
+The framework owns body limits. net/http has none by default:
+
+```go
+http.Handle("/wire", http.MaxBytesHandler(e, 1<<20))
 ```
 
 ## 9. Request context

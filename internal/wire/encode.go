@@ -57,7 +57,7 @@ func (e *encoder) table(p *reflection.Plan, v reflect.Value, sel []Selection, pa
 	for _, s := range sel {
 		f := s.Field
 		fpath := join(path, f.Name)
-		fv, err := e.fieldValue(f, v, fpath)
+		fv, err := fieldValue(f, v, e.lookup, fpath)
 		if err != nil {
 			return 0, err
 		}
@@ -69,14 +69,16 @@ func (e *encoder) table(p *reflection.Plan, v reflect.Value, sel []Selection, pa
 	return e.object(entries)
 }
 
-func (e *encoder) fieldValue(f *reflection.Field, parent reflect.Value, path string) (reflect.Value, error) {
+// fieldValue reads a struct field, or asks lookup for a resolver field. Both the
+// FlatBuffers and the JSON writers use it.
+func fieldValue(f *reflection.Field, parent reflect.Value, lookup Lookup, path string) (reflect.Value, error) {
 	if f.Index != nil {
 		return parent.FieldByIndex(f.Index), nil
 	}
-	if e.lookup == nil {
+	if lookup == nil {
 		return reflect.Value{}, fmt.Errorf("%s: resolver field without a lookup", path)
 	}
-	v, err := e.lookup(f, parent)
+	v, err := lookup(f, parent)
 	if err != nil {
 		return reflect.Value{}, fmt.Errorf("%s: %w", path, err)
 	}

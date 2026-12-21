@@ -116,7 +116,7 @@ func (r *run) batch(f *reflection.Field, items []pending, next *batches) []wire.
 	}
 
 	if len(keys) > 0 {
-		data, prob := r.call(op, parents)
+		data, _, prob := r.call(op, parents)
 		if prob == nil && data.Len() != len(keys) {
 			p := r.internal(fmt.Sprintf("%s returned %d results for %d parents", op.Name, data.Len(), len(keys)))
 			prob = &p

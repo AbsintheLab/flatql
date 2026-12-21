@@ -49,7 +49,8 @@ Never patch around the spec silently. Spec drift is a bug.
   `github.com/valyala/fasthttp` (NFR-02). Never Gin or Fiber outside `examples/`.
 - No panic on untrusted input; bounds-check every buffer read (FR-20, NFR-08).
 - Reflection only at registration; the request path reuses cached plans (NFR-03).
-- Code that reads untrusted bytes gets a `FuzzXxx` test.
+- Code that reads untrusted bytes gets a `FuzzXxx` test in `tests/fuzz`, through
+  exported APIs only (D-16). Unit tests and benchmarks stay beside the code.
 - Comments explain why, in English.
 
 ## Finish

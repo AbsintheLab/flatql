@@ -10,6 +10,7 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"github.com/AbsintheLab/flatql/internal/reflection"
+	"github.com/AbsintheLab/flatql/internal/testbody"
 )
 
 type Input struct {
@@ -189,43 +190,17 @@ type Node struct {
 	Next *Node
 }
 
-func chain(n int) []byte {
-	b := flatbuffers.NewBuilder(0)
-	var next flatbuffers.UOffsetT
-	for i := range n {
-		b.StartObject(2)
-		b.PrependInt32Slot(0, int32(i), 0)
-		b.PrependUOffsetTSlot(1, next, 0)
-		next = b.EndObject()
-	}
-	return finish(b, next)
-}
-
 func TestDecodeDepth(t *testing.T) {
-	if _, err := decode(t, chain(64), Node{}); err != nil {
+	if _, err := decode(t, testbody.Chain(64), Node{}); err != nil {
 		t.Errorf("64 levels must decode: %v", err)
 	}
-	_, err := decode(t, chain(65), Node{})
+	_, err := decode(t, testbody.Chain(65), Node{})
 	if err == nil || !strings.Contains(err.Error(), "64") {
 		t.Errorf("65 levels: error = %v, want the depth limit", err)
 	}
 }
 
 type Holder struct{ Items []Item }
-
-// shared builds a Holder whose vector repeats one table n times: tiny input, many objects.
-func shared(n int) []byte {
-	b := flatbuffers.NewBuilder(0)
-	item := itemTable(b, 1, 0)
-	b.StartVector(4, n, 4)
-	for range n {
-		b.PrependUOffsetT(item)
-	}
-	items := b.EndVector(n)
-	b.StartObject(1)
-	b.PrependUOffsetTSlot(0, items, 0)
-	return finish(b, b.EndObject())
-}
 
 type Blob struct{ Data []byte }
 
@@ -246,10 +221,10 @@ func sharedTree(depth int) []byte {
 }
 
 func TestDecodeObjectLimit(t *testing.T) {
-	if _, err := decode(t, shared(99_999), Holder{}); err != nil {
+	if _, err := decode(t, testbody.Repeat(99_999), Holder{}); err != nil {
 		t.Errorf("1 + 99,999 objects must decode: %v", err)
 	}
-	_, err := decode(t, shared(100_000), Holder{})
+	_, err := decode(t, testbody.Repeat(100_000), Holder{})
 	if err == nil || !strings.Contains(err.Error(), "100000") {
 		t.Errorf("1 + 100,000 objects: error = %v, want the object limit", err)
 	}

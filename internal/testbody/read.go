@@ -2,6 +2,8 @@ package testbody
 
 import (
 	"encoding/binary"
+	"errors"
+	"fmt"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 )
@@ -59,4 +61,21 @@ func String(t *flatbuffers.Table, id uint16) string {
 		return ""
 	}
 	return string(t.ByteVector(t.Pos + flatbuffers.UOffsetT(off)))
+}
+
+// Data returns the data table of the only response of a Batch buffer, or an error when
+// the buffer is too short, holds another number of responses, or has no data.
+func Data(buf []byte) (*flatbuffers.Table, error) {
+	if len(buf) < flatbuffers.SizeUOffsetT {
+		return nil, fmt.Errorf("body of %d bytes", len(buf))
+	}
+	batch := Root(buf)
+	if n := Len(batch, 0); n != 1 {
+		return nil, fmt.Errorf("batch with %d responses", n)
+	}
+	data := Child(Table(batch, 0, 0), 0)
+	if data == nil {
+		return nil, errors.New("response without data")
+	}
+	return data, nil
 }

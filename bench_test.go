@@ -61,45 +61,21 @@ func newBench(tb testing.TB) *bench {
 	tb.Helper()
 	register := func(c flatql.Config) *flatql.Engine {
 		e := flatql.New(c)
-		for _, err := range []error{
-			e.Query("user", testbody.GetUser{}),
-			e.Query("users", testbody.ListUsers{}),
-			e.Field("User.posts", testbody.UserPosts{}),
-		} {
-			if err != nil {
-				tb.Fatal(err)
-			}
+		if err := testbody.Register(e); err != nil {
+			tb.Fatal(err)
 		}
 		return e
-	}
-
-	in := flatbuffers.NewBuilder(0)
-	in.StartObject(1)
-	in.PrependInt32Slot(0, benchUserID, 0)
-	in.Finish(in.EndObject())
-	input := in.FinishedBytes()
-	user := func(fields ...string) []byte {
-		sel := make([]testbody.Selection, len(fields))
-		for i, f := range fields {
-			sel[i] = testbody.Selection{Name: f}
-		}
-		return testbody.Request(testbody.Operation{
-			Selections: []testbody.Selection{{Name: "user", Arguments: "in", Selections: sel}},
-			Variables:  []testbody.Variable{{Name: "in", Input: input}},
-		})
 	}
 
 	return &bench{
 		engine: register(flatql.Config{}),
 		// A cache of one entry and two alternating documents: every request misses.
-		cold:     register(flatql.Config{PlanCacheSize: 1}),
-		json:     jsonHandler(),
-		flatUser: user("id", "name", "email"),
-		flatUsers: testbody.Request(testbody.Operation{Selections: []testbody.Selection{{Name: "users", Selections: []testbody.Selection{
-			{Name: "id"}, {Name: "name"}, {Name: "posts", Selections: []testbody.Selection{{Name: "title"}}},
-		}}}}),
-		coldA:     user("id", "name", "email"),
-		coldB:     user("email", "name", "id"),
+		cold:      register(flatql.Config{PlanCacheSize: 1}),
+		json:      jsonHandler(),
+		flatUser:  testbody.UserRequest(benchUserID, "id", "name", "email"),
+		flatUsers: testbody.UsersRequest(),
+		coldA:     testbody.UserRequest(benchUserID, "id", "name", "email"),
+		coldB:     testbody.UserRequest(benchUserID, "email", "name", "id"),
 		jsonUser:  fmt.Appendf(nil, `{"id":%d}`, benchUserID),
 		jsonUsers: []byte(`{}`),
 	}
@@ -121,13 +97,9 @@ func serve(tb testing.TB, h http.Handler, path string, body []byte) *httptest.Re
 // fbData returns the data table of the only response in buf.
 func fbData(tb testing.TB, buf []byte) *flatbuffers.Table {
 	tb.Helper()
-	batch := testbody.Root(buf)
-	if n := testbody.Len(batch, 0); n != 1 {
-		tb.Fatalf("%d responses", n)
-	}
-	data := testbody.Child(testbody.Table(batch, 0, 0), 0)
-	if data == nil {
-		tb.Fatal("response has no data")
+	data, err := testbody.Data(buf)
+	if err != nil {
+		tb.Fatal(err)
 	}
 	return data
 }

@@ -67,3 +67,29 @@ the DTO.
   per-table allocations are the first place to look (NFR-03).
 - Execution adds to the encoder's cost on the users path (2194 allocations end to end
   against 1504 for encoding alone).
+
+## Load: loopback servers (`TestLoad`, spec 008)
+
+```
+go test -tags load ./tests/loadtest -v
+```
+
+- Date: 2026-12-21. Go: go1.27.5 linux/amd64. CPU: 13th Gen Intel Core i5-1335U.
+- 32 concurrent clients for 10 s per row, one `net/http` client with keep-alive, server
+  and clients on the same machine over loopback.
+- Scenarios **user** and **users** as above. Every request was checked: status 200 and
+  a `Batch` whose response has data. No request failed.
+- One run. The numbers hold only for this machine and what else ran on it; clients and
+  server share the CPU, so they measure the whole loop, not the server alone.
+
+| Server | Scenario | Requests | req/s | p50 | p95 | p99 |
+|---|---|---:|---:|---:|---:|---:|
+| net/http | user | 485365 | 48536 | 0.35 ms | 2.42 ms | 3.92 ms |
+| net/http | users | 23246 | 2323 | 12.69 ms | 26.04 ms | 34.30 ms |
+| fasthttp | user | 909710 | 90969 | 0.25 ms | 1.02 ms | 2.17 ms |
+| fasthttp | users | 29426 | 2941 | 9.68 ms | 23.22 ms | 30.61 ms |
+
+- fasthttp serves the small user query about 1.9 times faster than net/http. On users,
+  where execution and encoding dominate, the gap shrinks to about 1.3 times.
+- users answers about 20 to 30 times fewer requests than user: the cost the
+  `BenchmarkServe` rows show per request also caps throughput under load.

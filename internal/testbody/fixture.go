@@ -2,7 +2,10 @@ package testbody
 
 import (
 	"context"
+	"errors"
 	"fmt"
+
+	flatbuffers "github.com/google/flatbuffers/go"
 )
 
 // The benchmark fixture (spec 007), shared by the end-to-end and the format-level
@@ -114,4 +117,48 @@ func UsersResponse(users []User, posts [][]Post) any {
 	return struct {
 		Users []UserPostsDTO `json:"users"`
 	}{out}
+}
+
+// Registrar is the registration half of flatql.Engine. An interface keeps testbody
+// free of the root package, whose own tests import testbody.
+type Registrar interface {
+	Query(name string, useCase any) error
+	Field(path string, useCase any) error
+}
+
+// Register registers the fixture: queries user and users, and field User.posts.
+func Register(r Registrar) error {
+	return errors.Join(
+		r.Query("user", GetUser{}),
+		r.Query("users", ListUsers{}),
+		r.Field("User.posts", UserPosts{}),
+	)
+}
+
+// UserInputTable builds the UserInput table {id: int32 (0)}, a variable's input.
+func UserInputTable(id int32) []byte {
+	b := flatbuffers.NewBuilder(0)
+	b.StartObject(1)
+	b.PrependInt32Slot(0, id, 0)
+	b.Finish(b.EndObject())
+	return b.FinishedBytes()
+}
+
+// UserRequest asks user(id) for fields, in the given order.
+func UserRequest(id int32, fields ...string) []byte {
+	sel := make([]Selection, len(fields))
+	for i, f := range fields {
+		sel[i] = Selection{Name: f}
+	}
+	return Request(Operation{
+		Selections: []Selection{{Name: "user", Arguments: "in", Selections: sel}},
+		Variables:  []Variable{{Name: "in", Input: UserInputTable(id)}},
+	})
+}
+
+// UsersRequest asks users { id name posts { title } }.
+func UsersRequest() []byte {
+	return Request(Operation{Selections: []Selection{{Name: "users", Selections: []Selection{
+		{Name: "id"}, {Name: "name"}, {Name: "posts", Selections: []Selection{{Name: "title"}}},
+	}}}})
 }

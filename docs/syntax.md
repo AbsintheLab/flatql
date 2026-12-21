@@ -27,7 +27,7 @@ e := flatql.New(flatql.Config{
 
 Zero values in `Config` mean "use the default", so `New(flatql.Config{})` equals
 `Default()`. An invalid value (negative, `MaxDepth` above 30) makes `New` panic at
-startup. `Introspection` joins `Config` with the spec that implements it (D-12).
+startup. There is no introspection option: `e.FBS()` gives the schema (D-15).
 
 ## 3. Registering operations
 
@@ -183,6 +183,11 @@ func TestSchemaCompatible(t *testing.T) {
     flatqltest.AssertCompatible(t, e, "testdata/schema.lock")
 }
 ```
+
+The lock is the `.fbs` text. A missing lock is created; new fields pass and rewrite
+it; a removed or renamed field, a changed ID or a changed type fails the test. Delete
+the lock to accept an intended break. Root operation IDs follow registration order, so
+reordering `e.Query` calls is a break.
 
 ## 11. Not in v1
 

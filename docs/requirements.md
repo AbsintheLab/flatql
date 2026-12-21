@@ -59,8 +59,8 @@ middleware, logging, metrics and tracing.
 - **FR-08 Batching.** A request MAY carry several operations.
   - WHEN a request carries N operations, THE SYSTEM SHALL return N response envelopes
     in the same order.
-- **FR-09 Introspection.** Introspection SHALL be disabled by default and enabled only
-  by explicit option.
+- **FR-09 Introspection.** Removed from v1 (D-15): `e.FBS()` (FR-24) gives client
+  authors the schema, and a user can serve it from a query of their own.
 
 ### Execution
 
@@ -184,3 +184,7 @@ middleware, logging, metrics and tracing.
   400 if mixed 4xx), 405 for non-POST, 503 when the context is done. The envelope is
   always the body (2026-12-21).
 - **D-14** Benchmarks (NFR-04) get their own spec after `FBS()` (2026-12-21).
+- **D-15** FR-09 introspection leaves v1. `e.FBS()` covers client authors; the
+  schema is never served unless the user registers a query that returns it. `.fbs`
+  output uses namespace `flatql` for library tables and `api` for user types, and the
+  compatibility lock is that text (2026-12-21).

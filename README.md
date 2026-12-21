@@ -6,8 +6,8 @@ Clients select exactly the fields they need, and requests and responses travel a
 binary FlatBuffers. Your existing use cases become operations: no `.fbs` files, no code
 generation, no adapters. One engine serves net/http, Gin, Fiber v3 and fasthttp.
 
-> Status: the engine serves queries, mutations, batched fields and errors. Schema
-> export (`FBS()`) and compatibility tests come next.
+> Status: the engine serves queries, mutations, batched fields and errors, exports its
+> schema and checks compatibility in tests. Benchmarks come next.
 
 ## Quick start
 
@@ -74,6 +74,46 @@ with `Content-Type: application/vnd.flatql+flatbuffers`. The HTTP status follows
 
 Errors that are not RFC 9457 problems become a 500 whose message is shown only in dev
 mode.
+
+## Schema export
+
+```go
+fbs := e.FBS()
+```
+
+`FBS()` returns the derived schema as `.fbs` text for client authors: read it, or
+generate readers with `flatc`. Library tables live in namespace `flatql` (envelope,
+request document, `Query`, `Mutation`) and your types in namespace `api`. Field ids are
+the wire contract. Root operation ids follow registration order, so reordering
+`e.Query` calls changes them.
+
+There is no built-in introspection. To serve the schema, register a query of your own:
+
+```go
+type SchemaOutput struct{ Data string }
+type SchemaUseCase struct{ e *flatql.Engine }
+
+func (u SchemaUseCase) Perform(context.Context, struct{}) SchemaOutput {
+    return SchemaOutput{Data: u.e.FBS()}
+}
+
+e.Query("schema", SchemaUseCase{e})
+```
+
+Anyone who can call the endpoint then reads the schema, which removes most of the
+friction the binary format adds: check permissions in the use case.
+
+## Compatibility test
+
+```go
+func TestSchemaCompatible(t *testing.T) {
+    flatqltest.AssertCompatible(t, newEngine(), "testdata/schema.lock")
+}
+```
+
+The lock is the `.fbs` text; commit it. A missing lock is created. New fields pass and
+rewrite it. A removed or renamed field, a changed id or a changed type fails the test
+and names the field. Delete the lock to accept an intended break.
 
 ## Dev mode
 

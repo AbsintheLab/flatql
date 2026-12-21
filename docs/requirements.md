@@ -127,8 +127,10 @@ middleware, logging, metrics and tracing.
   `Perform(context.Context, I) O` SHALL register as a query, mutation or field under an
   explicit name. The result is `O.Data`; the error is `O.Failed() error`. RFC 9457
   members are read from the error's json tags. All of it is duck-typed.
-  - IF the value has no matching `Perform` method, THEN registration SHALL return an
-    error.
+  - A function `func(context.Context, I) (T, error)` SHALL register the same way: the
+    result is `T`, the error is the returned error (D-17).
+  - IF the value has neither a matching `Perform` method nor that function shape, THEN
+    registration SHALL return an error.
 - **FR-23 Compatibility check.** The package `flatqltest` SHALL provide
   `AssertCompatible(t, e, lockPath)`.
   - WHEN the lock file is missing, THE SYSTEM SHALL create it.
@@ -192,3 +194,8 @@ middleware, logging, metrics and tracing.
   do benchmarks. Fuzz tests live in `tests/fuzz` and use exported APIs only, internal
   packages included. Load tests live in `tests/loadtest` behind the build tag `load`,
   so `go test ./...` stays fast (2026-12-21).
+- **D-17** Plain functions register as operations, like `http.HandleFunc`:
+  `func(context.Context, I) (T, error)`, and `func(context.Context, []Parent) ([]T,
+  error)` for a batched field. The `Perform` form stays; only it can set a success
+  status with `HTTPStatus()`. The input must be a named type, since `FBS()` names its
+  table after it (2026-12-21).

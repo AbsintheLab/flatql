@@ -30,34 +30,22 @@ import (
 )
 
 type User struct {
-	ID    int32
-	Name  string
-	Email string
+	ID   int32
+	Name string
 }
 
-// The use case: an input, an output with Data, and Failed() for errors.
-
-type GetUserInput struct{ ID int32 }
-
-type GetUserOutput struct {
-	Data User
-	Err  error
-}
-
-func (o GetUserOutput) Failed() error { return o.Err }
-
-type GetUser struct{}
-
-func (GetUser) Perform(ctx context.Context, in GetUserInput) GetUserOutput {
-	if in.ID != 1 {
-		return GetUserOutput{Err: flatql.NotFound("user not found")} // 404
-	}
-	return GetUserOutput{Data: User{ID: 1, Name: "Ana", Email: "ana@example.com"}}
-}
+type UserInput struct{ ID int32 }
 
 func main() {
 	e := flatql.Default()
-	if err := e.Query("user", GetUser{}); err != nil {
+
+	err := e.Query("user", func(ctx context.Context, in UserInput) (User, error) {
+		if in.ID != 1 {
+			return User{}, flatql.NotFound("user not found") // 404
+		}
+		return User{ID: 1, Name: "Ana"}, nil
+	})
+	if err != nil {
 		log.Fatal(err)
 	}
 
@@ -66,23 +54,32 @@ func main() {
 }
 ```
 
-`go run .` serves `POST /wire`. A client calls `user` with the input `{ID: 1}`,
-selects the fields it wants (`id`, `name`, `email`) and gets only those back; ID 2
-answers 404. Requests and responses are FlatBuffers: clients build them from the
-schema `e.FBS()` returns (see [Schema export](#schema-export)).
+`go run ./examples/hello` serves `POST /wire`. A client calls `user` with the input
+`{ID: 1}`, selects the fields it wants and gets only those back; any other ID answers
+404. Requests and responses are FlatBuffers: clients build them from the schema
+`e.FBS()` returns (see [Schema export](#schema-export)).
 
-A use case is any value with `Perform(ctx context.Context, input I) O`:
+An operation is a function `func(ctx context.Context, input I) (T, error)`:
 
-- `I` defines the arguments.
-- `O.Data` is the result; only the selected fields are encoded.
-- `O.Failed() error` reports the failure, as an RFC 9457 problem in the response.
-- An optional `O.HTTPStatus() int` sets a success status, for example 201.
+- `I` defines the arguments; it is a named struct, or `struct{}` for none.
+- `T` is the result; only the selected fields are encoded.
+- A non-nil error is reported as an RFC 9457 problem, with its status (404 above).
 
-Mutations and fields on your types register the same way:
+Mutations and fields on your types register the same way. A field resolver receives the
+whole batch of parents and returns one result per parent:
 
 ```go
-e.Mutation("createUser", CreateUser{})
-e.Field("User.posts", PostsByUsers{}) // batched: Perform(ctx, []User) with Data [][]Post
+e.Mutation("createUser", func(ctx context.Context, in CreateUserInput) (User, error) { ... })
+e.Field("User.posts", func(ctx context.Context, users []User) ([][]Post, error) { ... })
+```
+
+Existing use cases register unchanged: any value with
+`Perform(ctx context.Context, input I) O`, where `O.Data` is the result,
+`O.Failed() error` the failure, and an optional `O.HTTPStatus() int` a success status
+such as 201. Only this form can set a success status.
+
+```go
+e.Query("user", users_usecases.NewGetUserByIDUseCase(usersRepository))
 ```
 
 Register everything before the first request: the engine freezes its schema when it

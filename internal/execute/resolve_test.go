@@ -132,6 +132,9 @@ func TestBatchFailure(t *testing.T) {
 		{"bad", "bad[ann,bob,cid]", 410, "Gone", ""},
 		{"short", "short[ann,bob,cid]", 500, "Internal Server Error", "User.short returned 2 results for 3 parents"},
 		{"panics", "panics[ann,bob,cid]", 500, "Internal Server Error", "panic: resolver kaboom"},
+		{"fnBad", "fnBad[ann,bob,cid]", 410, "Gone", ""},
+		{"fnShort", "fnShort[ann,bob,cid]", 500, "Internal Server Error", "User.fnShort returned 2 results for 3 parents"},
+		{"fnPanics", "fnPanics[ann,bob,cid]", 500, "Internal Server Error", "panic: resolver kaboom"},
 	} {
 		t.Run(tc.field, func(t *testing.T) {
 			fx := newFixture(t)

@@ -12,16 +12,20 @@ import (
 type Operation struct {
 	ID           uint16 // slot in the root data table: registration order per root type; 0 for resolvers
 	Name         string
-	Perform      reflect.Value // bound Perform method
+	Perform      reflect.Value // bound Perform method, or the function itself
 	Input        reflect.Type
 	InputPlan    *Plan // nil for an unnamed empty struct{} input and for field resolvers
 	Data         Type  // for field resolvers, the element type of Data
 	DataOptional bool
 	DataIndex    []int
 	HasFailed    bool
+	Func         bool // Perform is a plain function returning (T, error), not O
 }
 
-const performSignature = "Perform(context.Context, I) O"
+const (
+	performSignature = "Perform(context.Context, I) O"
+	funcSignature    = "func(context.Context, I) (T, error)"
+)
 
 var (
 	contextType = reflect.TypeFor[context.Context]()
@@ -139,12 +143,16 @@ func operation(name string, useCase any) (*Operation, reflect.Type, error) {
 		return nil, nil, errors.New("use case is nil")
 	}
 
+	// A Perform method wins, even on a named function type (D-17).
 	m := v.MethodByName("Perform")
 	if !m.IsValid() {
 		if _, ok := reflect.PointerTo(v.Type()).MethodByName("Perform"); ok && v.Kind() != reflect.Pointer {
 			return nil, nil, fmt.Errorf("%s declares Perform on its pointer receiver: pass a pointer", v.Type())
 		}
-		return nil, nil, fmt.Errorf("%s has no method %s", v.Type(), performSignature)
+		if v.Kind() == reflect.Func {
+			return function(name, v)
+		}
+		return nil, nil, fmt.Errorf("%s has no method %s and is not a %s", v.Type(), performSignature, funcSignature)
 	}
 	mt := m.Type()
 	if mt.NumIn() != 2 || mt.In(0) != contextType || mt.NumOut() != 1 || mt.IsVariadic() {
@@ -165,6 +173,24 @@ func operation(name string, useCase any) (*Operation, reflect.Type, error) {
 	}
 
 	return &Operation{Name: name, Perform: m, Input: mt.In(1), DataIndex: data.Index, HasFailed: hasFailed}, data.Type, nil
+}
+
+// function checks the plain function form: its second result is the error, its first
+// the data, so it has no output struct, Failed method or HTTPStatus.
+func function(name string, v reflect.Value) (*Operation, reflect.Type, error) {
+	want := fmt.Sprintf("want %s or a value with %s", funcSignature, performSignature)
+	if v.IsNil() {
+		return nil, nil, fmt.Errorf("function is nil; %s", want)
+	}
+	t := v.Type()
+	if t.NumIn() != 2 || t.In(0) != contextType || t.NumOut() != 2 || t.Out(1) != errorType || t.IsVariadic() {
+		return nil, nil, fmt.Errorf("function is %s; %s", t, want)
+	}
+	// FBS() names the input table after the type, so it needs a name (D-17).
+	if in := t.In(1); in.Kind() == reflect.Struct && in.Name() == "" && in.NumField() > 0 {
+		return nil, nil, fmt.Errorf("input %s must be a named type; %s", in, want)
+	}
+	return &Operation{Name: name, Perform: v, Input: t.In(1), Func: true}, t.Out(0), nil
 }
 
 // failedMethod reports whether out has Failed() error. A missing method is allowed:

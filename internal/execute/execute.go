@@ -118,20 +118,31 @@ func (r *run) call(op *reflection.Operation, in reflect.Value) (data reflect.Val
 			data, status, prob = reflect.Value{}, 0, &p
 		}
 	}()
-	out := op.Perform.Call([]reflect.Value{reflect.ValueOf(r.ctx), in})[0].Interface()
-	if f, ok := out.(failer); ok && op.HasFailed {
-		if err := f.Failed(); !isNil(err) {
+	res := op.Perform.Call([]reflect.Value{reflect.ValueOf(r.ctx), in})
+	var d reflect.Value
+	status = http.StatusOK
+	if op.Func {
+		// The function form returns (T, error) and has no HTTPStatus (D-17).
+		if err, _ := res[1].Interface().(error); !isNil(err) {
 			p := r.problem(err)
 			return reflect.Value{}, 0, &p
 		}
-	}
-	status = http.StatusOK
-	if s, ok := out.(httpStatus); ok {
-		if v := s.HTTPStatus(); v >= 200 && v <= 299 {
-			status = v
+		d = res[0]
+	} else {
+		out := res[0].Interface()
+		if f, ok := out.(failer); ok && op.HasFailed {
+			if err := f.Failed(); !isNil(err) {
+				p := r.problem(err)
+				return reflect.Value{}, 0, &p
+			}
 		}
+		if s, ok := out.(httpStatus); ok {
+			if v := s.HTTPStatus(); v >= 200 && v <= 299 {
+				status = v
+			}
+		}
+		d = res[0].FieldByIndex(op.DataIndex)
 	}
-	d := reflect.ValueOf(out).FieldByIndex(op.DataIndex)
 	data = reflect.New(d.Type()).Elem()
 	data.Set(d)
 	return data, status, nil

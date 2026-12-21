@@ -256,6 +256,36 @@ func newFixture(t testing.TB) *fixture {
 		s.AddField("User.short", shortByUsers{rec}),
 		s.AddField("User.panics", panicByUsers{rec}),
 		s.AddField("Post.author", authorByPosts{rec}),
+		// The function form (D-17): the same cases as plain functions.
+		s.AddQuery("fnUser", func(_ context.Context, in UserInput) (User, error) {
+			rec.add("fnUser(%d)", in.ID)
+			return User{ID: in.ID, Name: fmt.Sprintf("u%d", in.ID)}, nil
+		}),
+		s.AddQuery("fnFail", func(context.Context, struct{}) (User, error) {
+			rec.add("fnFail")
+			return User{}, &problem{Title: "Not Found", Status: 404}
+		}),
+		s.AddQuery("fnTypedNil", func(context.Context, struct{}) (User, error) {
+			rec.add("fnTypedNil")
+			var p *problem
+			return User{Name: "ok"}, p
+		}),
+		s.AddQuery("fnBoom", func(context.Context, struct{}) (User, error) {
+			rec.add("fnBoom")
+			panic("kaboom")
+		}),
+		s.AddField("User.fnBad", func(_ context.Context, users []User) ([][]Post, error) {
+			rec.add("fnBad[%s]", names(users))
+			return nil, &problem{Title: "Gone", Status: 410}
+		}),
+		s.AddField("User.fnShort", func(_ context.Context, users []User) ([][]Post, error) {
+			rec.add("fnShort[%s]", names(users))
+			return make([][]Post, len(users)-1), nil
+		}),
+		s.AddField("User.fnPanics", func(_ context.Context, users []User) ([][]Post, error) {
+			rec.add("fnPanics[%s]", names(users))
+			panic("resolver kaboom")
+		}),
 	} {
 		if err != nil {
 			t.Fatal(err)

@@ -176,3 +176,11 @@ middleware, logging, metrics and tracing.
 - **D-09** Operations are the user's existing use cases (`Perform(ctx, I) O`).
 - **D-10** No parallel field execution in v1.
 - **D-11** Scope wording aligned with D-08: mounting, not adapters (2026-12-18).
+- **D-12** `Introspection` leaves `Config` until a spec implements FR-09, so no option
+  exists that does nothing (2026-12-21).
+- **D-13** The HTTP status follows the envelope: 200 without errors (or the 2xx shared
+  by every successful root field's optional `HTTPStatus() int`), 200 for partial
+  results, the shared error status when there is no data (500 if mixed with a 5xx,
+  400 if mixed 4xx), 405 for non-POST, 503 when the context is done. The envelope is
+  always the body (2026-12-21).
+- **D-14** Benchmarks (NFR-04) get their own spec after `FBS()` (2026-12-21).

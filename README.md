@@ -6,22 +6,93 @@ Clients select exactly the fields they need, and requests and responses travel a
 binary FlatBuffers. Your existing use cases become operations: no `.fbs` files, no code
 generation, no adapters. One engine serves net/http, Gin, Fiber v3 and fasthttp.
 
-> Status: design phase. Nothing is implemented yet.
+> Status: the engine serves queries, mutations, batched fields and errors. Schema
+> export (`FBS()`) and compatibility tests come next.
+
+## Quick start
 
 ```go
 e := flatql.Default()
 
-e.Query("user", users_usecases.NewGetUserByIDUseCase(usersRepository))
+if err := e.Query("user", users_usecases.NewGetUserByIDUseCase(usersRepository)); err != nil {
+    return err
+}
 e.Mutation("createUser", users_usecases.NewCreateUserUseCase(usersRepository))
 e.Field("User.posts", posts_usecases.NewListPostsByUsersUseCase(postsRepository))
-
-http.Handle("/wire", e)           // net/http
-r.POST("/wire", gin.WrapH(e))     // Gin
-app.Post("/wire", e.FastHTTP)     // Fiber v3
 ```
 
-The binary format adds friction against scraping and automated probing. It is not a
-security boundary: authorization belongs in your use cases.
+A use case is any value with `Perform(ctx context.Context, input I) O`:
+
+- `I` defines the arguments.
+- `O.Data` is the result; only the selected fields are encoded.
+- `O.Failed() error` reports the failure, as an RFC 9457 problem in the response.
+- An optional `O.HTTPStatus() int` sets a success status, for example 201.
+
+```go
+type CreateUserUseCaseOutput struct {
+    entities.Failure
+    Data entities.User
+}
+
+func (CreateUserUseCaseOutput) HTTPStatus() int { return http.StatusCreated }
+
+// in a use case
+return Output{Failure: entities.Fail(flatql.NotFound("user not found"))}
+```
+
+Register everything before the first request: the engine freezes its schema when it
+starts serving, and later registration returns an error.
+
+## Mounting
+
+The engine is the handler.
+
+```go
+http.Handle("/wire", http.MaxBytesHandler(e, 1<<20)) // net/http
+r.POST("/wire", gin.WrapH(e))                        // Gin
+app.Post("/wire", e.FastHTTP)                        // Fiber v3
+fasthttp.ListenAndServe(":8080", e.FastHTTP)         // fasthttp
+```
+
+Only POST is accepted. Use cases receive the request's context, so values your
+middleware stores there reach them; on fasthttp and Fiber, the user values (Locals) do.
+
+## Responses and status codes
+
+The body is always the envelope `Batch { responses: [Response { data, errors }] }`,
+with `Content-Type: application/vnd.flatql+flatbuffers`. The HTTP status follows it:
+
+| Situation | Status |
+|---|---|
+| No errors | 200, or the 2xx `HTTPStatus()` shared by every successful root field |
+| Errors and data (partial) | 200 |
+| No data, one shared error status | that status, e.g. 404 from `flatql.NotFound` |
+| No data, mixed statuses | 500 with a 5xx among them, else 400 |
+| Not POST | 405 |
+| Body over the limit | 413 |
+| Context done | 503 |
+
+Errors that are not RFC 9457 problems become a 500 whose message is shown only in dev
+mode.
+
+## Dev mode
+
+```go
+e := flatql.New(flatql.Config{DevMode: true})
+```
+
+With `DevMode`, a request with `Accept: application/json` gets the same envelope as
+JSON, and internal error messages are shown. Keep it off in production.
+
+## Security notes
+
+- **Body size.** Limits belong to your framework. net/http has none by default: wrap
+  the engine with `http.MaxBytesHandler`. fasthttp limits bodies to 4 MB by default.
+- **Signing.** `Config.HMACKey` makes every operation carry
+  HMAC-SHA256(key, document). A key shipped to a browser can be extracted, so signing
+  browser requests only adds friction.
+- **Authorization.** The binary format adds friction against scraping and automated
+  probing. It is not a security boundary: check permissions in your use cases.
 
 ## Documentation
 

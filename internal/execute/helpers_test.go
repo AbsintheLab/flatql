@@ -8,10 +8,9 @@ import (
 	"sync"
 	"testing"
 
-	flatbuffers "github.com/google/flatbuffers/go"
-
 	"github.com/AbsintheLab/flatql/internal/reflection"
 	"github.com/AbsintheLab/flatql/internal/request"
+	"github.com/AbsintheLab/flatql/internal/testbody"
 	"github.com/AbsintheLab/flatql/internal/wire"
 )
 
@@ -140,6 +139,35 @@ func (u logUser) Perform(_ context.Context, in UserInput) userOut {
 	return userOut{Data: User{ID: in.ID}}
 }
 
+// Outputs reporting a success status through HTTPStatus().
+
+type createdOut struct{ Data User }
+type teapotOut struct{ Data User }
+type pointerStatusOut struct{ Data User }
+
+func (createdOut) HTTPStatus() int        { return 201 }
+func (teapotOut) HTTPStatus() int         { return 418 } // not 2xx: ignored
+func (*pointerStatusOut) HTTPStatus() int { return 202 } // pointer receiver: ignored
+
+type createUserStatus struct{ rec *recorder }
+type teapotUser struct{ rec *recorder }
+type pointerStatusUser struct{ rec *recorder }
+
+func (u createUserStatus) Perform(context.Context, struct{}) createdOut {
+	u.rec.add("create")
+	return createdOut{Data: User{Name: "new"}}
+}
+
+func (u teapotUser) Perform(context.Context, struct{}) teapotOut {
+	u.rec.add("teapot")
+	return teapotOut{}
+}
+
+func (u pointerStatusUser) Perform(context.Context, struct{}) pointerStatusOut {
+	u.rec.add("pointerStatus")
+	return pointerStatusOut{}
+}
+
 // Resolvers: each receives the whole batch of parents.
 
 type postsOut struct {
@@ -220,6 +248,9 @@ func newFixture(t testing.TB) *fixture {
 		s.AddQuery("boom", boomUser{rec}),
 		s.AddQuery("cancel", cancelUser{rec}),
 		s.AddMutation("log", logUser{rec}),
+		s.AddMutation("create", createUserStatus{rec}),
+		s.AddQuery("teapot", teapotUser{rec}),
+		s.AddQuery("pointerStatus", pointerStatusUser{rec}),
 		s.AddField("User.posts", postsByUsers{rec}),
 		s.AddField("User.bad", badByUsers{rec}),
 		s.AddField("User.short", shortByUsers{rec}),
@@ -289,50 +320,13 @@ func mutation(fields ...request.Field) request.Result {
 	return request.Result{Operation: &request.Operation{Mutation: true, Fields: fields}}
 }
 
-// body builds a one-operation request selecting root { children... } by name, with
-// flatbuffers.Builder directly.
+// body builds a one-operation request selecting root { children... } by name.
 func body(root string, children ...string) []byte {
-	b := flatbuffers.NewBuilder(0)
-	selection := func(name string, kids flatbuffers.UOffsetT) flatbuffers.UOffsetT {
-		n := b.CreateString(name)
-		b.StartObject(7)
-		b.PrependUOffsetTSlot(1, n, 0)
-		if kids != 0 {
-			b.PrependUOffsetTSlot(6, kids, 0)
-		}
-		return b.EndObject()
-	}
-	vector := func(offs []flatbuffers.UOffsetT) flatbuffers.UOffsetT {
-		b.StartVector(4, len(offs), 4)
-		for i := len(offs) - 1; i >= 0; i-- {
-			b.PrependUOffsetT(offs[i])
-		}
-		return b.EndVector(len(offs))
-	}
-
-	kids := make([]flatbuffers.UOffsetT, len(children))
+	kids := make([]testbody.Selection, len(children))
 	for i, c := range children {
-		kids[i] = selection(c, 0)
+		kids[i] = testbody.Selection{Name: c}
 	}
-	var kidVec flatbuffers.UOffsetT
-	if len(kids) > 0 {
-		kidVec = vector(kids)
-	}
-	rootVec := vector([]flatbuffers.UOffsetT{selection(root, kidVec)})
-	b.StartObject(3)
-	b.PrependUOffsetTSlot(1, rootVec, 0)
-	b.Finish(b.EndObject())
-	doc := append([]byte(nil), b.FinishedBytes()...)
-
-	b = flatbuffers.NewBuilder(0)
-	docVec := b.CreateByteVector(doc)
-	b.StartObject(3)
-	b.PrependUOffsetTSlot(0, docVec, 0)
-	ops := vector([]flatbuffers.UOffsetT{b.EndObject()})
-	b.StartObject(1)
-	b.PrependUOffsetTSlot(0, ops, 0)
-	b.Finish(b.EndObject())
-	return b.FinishedBytes()
+	return testbody.Request(testbody.Operation{Selections: []testbody.Selection{{Name: root, Selections: kids}}})
 }
 
 func TestHelpers(t *testing.T) {

@@ -6,6 +6,7 @@ package execute
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"reflect"
 
 	"github.com/AbsintheLab/flatql/internal/reflection"
@@ -30,13 +31,15 @@ type Result struct {
 	Responses []wire.Response
 	Lookup    wire.Lookup
 	dev       bool
+	statuses  []int // success status of every successful root field
 }
 
 // run is the state of one request.
 type run struct {
-	ctx  context.Context
-	dev  bool
-	memo map[memoKey]memoEntry
+	ctx      context.Context
+	dev      bool
+	memo     map[memoKey]memoEntry
+	statuses []int
 }
 
 // Run parses and executes body. It returns an error only when ctx is done; every
@@ -66,6 +69,7 @@ func (x *Executor) execute(ctx context.Context, results []request.Result, parseE
 		}
 		res.Responses[i] = resp
 	}
+	res.statuses = r.statuses
 	return res, nil
 }
 
@@ -79,11 +83,12 @@ func (r *run) operation(op *request.Operation) (wire.Response, error) {
 			return wire.Response{}, err
 		}
 		path := []string{f.Op.Name}
-		data, prob := r.call(f.Op, f.Input)
+		data, status, prob := r.call(f.Op, f.Input)
 		if prob != nil {
 			resp.Errors = append(resp.Errors, withPath(*prob, path))
 			continue
 		}
+		r.statuses = append(r.statuses, status)
 		if v, ok := deref(data, f.Op.DataOptional); ok {
 			errs, err := r.resolve(v, &f.Op.Data, f.Selection, path)
 			if err != nil {
@@ -96,30 +101,40 @@ func (r *run) operation(op *request.Operation) (wire.Response, error) {
 	return resp, nil
 }
 
-type failer interface{ Failed() error }
+type (
+	failer     interface{ Failed() error }
+	httpStatus interface{ HTTPStatus() int }
+)
 
 // call runs one Perform. A panic is recovered into a 500 problem: fasthttp does not
 // recover handler panics, so one bad use case would stop the server. Data is copied
 // into an addressable value, so every parent below it has a stable address for the
-// memo.
-func (r *run) call(op *reflection.Operation, in reflect.Value) (data reflect.Value, prob *wire.Error) {
+// memo. status is the output's 2xx HTTPStatus(), or 200; the value's method set
+// excludes pointer-receiver methods, so those are ignored.
+func (r *run) call(op *reflection.Operation, in reflect.Value) (data reflect.Value, status int, prob *wire.Error) {
 	defer func() {
 		if v := recover(); v != nil {
 			p := r.internal(fmt.Sprintf("panic: %v", v))
-			data, prob = reflect.Value{}, &p
+			data, status, prob = reflect.Value{}, 0, &p
 		}
 	}()
-	out := op.Perform.Call([]reflect.Value{reflect.ValueOf(r.ctx), in})[0]
-	if op.HasFailed {
-		if err := out.Interface().(failer).Failed(); !isNil(err) {
+	out := op.Perform.Call([]reflect.Value{reflect.ValueOf(r.ctx), in})[0].Interface()
+	if f, ok := out.(failer); ok && op.HasFailed {
+		if err := f.Failed(); !isNil(err) {
 			p := r.problem(err)
-			return reflect.Value{}, &p
+			return reflect.Value{}, 0, &p
 		}
 	}
-	d := out.FieldByIndex(op.DataIndex)
+	status = http.StatusOK
+	if s, ok := out.(httpStatus); ok {
+		if v := s.HTTPStatus(); v >= 200 && v <= 299 {
+			status = v
+		}
+	}
+	d := reflect.ValueOf(out).FieldByIndex(op.DataIndex)
 	data = reflect.New(d.Type()).Elem()
 	data.Set(d)
-	return data, nil
+	return data, status, nil
 }
 
 // isNil treats an error holding a nil pointer as no error: a Failure field of a

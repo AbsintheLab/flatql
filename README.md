@@ -7,7 +7,8 @@ binary FlatBuffers. Your existing use cases become operations: no `.fbs` files, 
 generation, no adapters. One engine serves net/http, Gin, Fiber v3 and fasthttp.
 
 > Status: the engine serves queries, mutations, batched fields and errors, exports its
-> schema and checks compatibility in tests. Benchmarks come next.
+> schema and checks compatibility in tests. A first benchmark baseline against
+> `encoding/json` is in [docs/benchmarks.md](docs/benchmarks.md).
 
 ## Quick start
 
@@ -138,6 +139,7 @@ JSON, and internal error messages are shown. Keep it off in production.
 
 - [Requirements](docs/requirements.md)
 - [Syntax](docs/syntax.md)
+- [Benchmarks](docs/benchmarks.md)
 
 ## License
 

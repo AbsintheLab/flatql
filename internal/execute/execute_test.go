@@ -8,9 +8,8 @@ import (
 	"sync"
 	"testing"
 
-	flatbuffers "github.com/google/flatbuffers/go"
-
 	"github.com/AbsintheLab/flatql/internal/request"
+	"github.com/AbsintheLab/flatql/internal/testbody"
 	"github.com/AbsintheLab/flatql/internal/wire"
 )
 
@@ -223,19 +222,19 @@ func TestRunEndToEnd(t *testing.T) {
 	}
 
 	// Batch.responses[0].data.users (query id 1)[i].name
-	batch := rootTable(buf)
-	response := vectorTable(batch, 0, 0)
-	data := childTable(response, 0)
-	n := vectorLen(data, 1)
+	batch := testbody.Root(buf)
+	response := testbody.Table(batch, 0, 0)
+	data := testbody.Child(response, 0)
+	n := testbody.Len(data, 1)
 	var got []string
 	for i := range n {
-		u := vectorTable(data, 1, i)
-		got = append(got, string(u.ByteVector(u.Pos+flatbuffers.UOffsetT(u.Offset(slot(1))))))
+		u := testbody.Table(data, 1, i)
+		got = append(got, testbody.String(u, 1))
 	}
 	if strings.Join(got, ",") != "ann,bob,cid" {
 		t.Fatalf("names %v", got)
 	}
-	if errs := response.Offset(slot(1)); errs != 0 {
+	if errs := response.Offset(testbody.Slot(1)); errs != 0 {
 		t.Fatal("errors present in a successful response")
 	}
 }

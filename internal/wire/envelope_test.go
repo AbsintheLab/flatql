@@ -8,6 +8,7 @@ import (
 	flatbuffers "github.com/google/flatbuffers/go"
 
 	"github.com/AbsintheLab/flatql/internal/reflection"
+	"github.com/AbsintheLab/flatql/internal/testbody"
 )
 
 type CountOut struct{ Data int32 }
@@ -35,52 +36,48 @@ func TestEncodeEnvelope(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	batch := &flatbuffers.Table{Bytes: buf, Pos: flatbuffers.GetUOffsetT(buf)}
-	start, n := vector(batch, 0)
-	if n != 2 {
+	batch := testbody.Root(buf)
+	if n := testbody.Len(batch, 0); n != 2 {
 		t.Fatalf("responses = %d, want 2", n)
 	}
-	resp := func(i int) *flatbuffers.Table {
-		return &flatbuffers.Table{Bytes: buf, Pos: batch.Indirect(start + flatbuffers.UOffsetT(4*i))}
-	}
+	resp := func(i int) *flatbuffers.Table { return testbody.Table(batch, 0, i) }
 
 	first := resp(0)
-	if first.Offset(slot(1)) != 0 {
+	if first.Offset(testbody.Slot(1)) != 0 {
 		t.Error("response 0 has no errors; errors must be absent")
 	}
-	data := child(first, 0)
+	data := testbody.Child(first, 0)
 	if data == nil {
 		t.Fatal("response 0: data missing")
 	}
-	if got := data.GetInt32Slot(slot(count.ID), 0); got != 3 {
+	if got := data.GetInt32Slot(testbody.Slot(count.ID), 0); got != 3 {
 		t.Errorf("data.count = %d, want 3", got)
 	}
-	it := child(data, item.ID)
+	it := testbody.Child(data, item.ID)
 	if it == nil {
 		t.Fatal("data.item missing")
 	}
-	if s, _ := str(it, 1); s != "a" || it.Offset(slot(0)) != 0 {
-		t.Errorf("data.item: name %q, id present %v", s, it.Offset(slot(0)) != 0)
+	if s := testbody.String(it, 1); s != "a" || it.Offset(testbody.Slot(0)) != 0 {
+		t.Errorf("data.item: name %q, id present %v", s, it.Offset(testbody.Slot(0)) != 0)
 	}
 
 	second := resp(1)
-	if second.Offset(slot(0)) != 0 {
+	if second.Offset(testbody.Slot(0)) != 0 {
 		t.Error("response 1 has no data; data must be absent")
 	}
-	estart, en := vector(second, 1)
-	if en != 1 {
+	if en := testbody.Len(second, 1); en != 1 {
 		t.Fatalf("errors = %d, want 1", en)
 	}
-	e := &flatbuffers.Table{Bytes: buf, Pos: second.Indirect(estart)}
+	e := testbody.Table(second, 1, 0)
 	for id, want := range map[uint16]string{0: "about:blank#not-found", 1: "Not found", 3: "no item", 4: "/i/1"} {
-		if s, _ := str(e, id); s != want {
+		if s := testbody.String(e, id); s != want {
 			t.Errorf("error slot %d = %q, want %q", id, s, want)
 		}
 	}
-	if got := e.GetInt32Slot(slot(2), 0); got != 404 {
+	if got := e.GetInt32Slot(testbody.Slot(2), 0); got != 404 {
 		t.Errorf("status = %d, want 404", got)
 	}
-	pstart, pn := vector(e, 5)
+	pstart, pn := testbody.Vector(e, 5)
 	if pn != 3 || e.String(pstart+4) != "3" || e.String(pstart+8) != "name" {
 		t.Errorf("path: len %d", pn)
 	}
@@ -89,8 +86,7 @@ func TestEncodeEnvelope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &flatbuffers.Table{Bytes: single, Pos: flatbuffers.GetUOffsetT(single)}
-	if _, n := vector(b, 0); n != 1 {
+	if n := testbody.Len(testbody.Root(single), 0); n != 1 {
 		t.Errorf("a single operation is still wrapped in Batch: responses = %d", n)
 	}
 }

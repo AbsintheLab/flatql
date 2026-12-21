@@ -12,15 +12,64 @@ generation, no adapters. One engine serves net/http, Gin, Fiber v3 and fasthttp.
 
 ## Quick start
 
-```go
-e := flatql.Default()
-
-if err := e.Query("user", users_usecases.NewGetUserByIDUseCase(usersRepository)); err != nil {
-    return err
-}
-e.Mutation("createUser", users_usecases.NewCreateUserUseCase(usersRepository))
-e.Field("User.posts", posts_usecases.NewListPostsByUsersUseCase(postsRepository))
+```sh
+go get github.com/AbsintheLab/flatql
 ```
+
+A whole API in one file:
+
+```go
+package main
+
+import (
+	"context"
+	"log"
+	"net/http"
+
+	"github.com/AbsintheLab/flatql"
+)
+
+type User struct {
+	ID    int32
+	Name  string
+	Email string
+}
+
+// The use case: an input, an output with Data, and Failed() for errors.
+
+type GetUserInput struct{ ID int32 }
+
+type GetUserOutput struct {
+	Data User
+	Err  error
+}
+
+func (o GetUserOutput) Failed() error { return o.Err }
+
+type GetUser struct{}
+
+func (GetUser) Perform(ctx context.Context, in GetUserInput) GetUserOutput {
+	if in.ID != 1 {
+		return GetUserOutput{Err: flatql.NotFound("user not found")} // 404
+	}
+	return GetUserOutput{Data: User{ID: 1, Name: "Ana", Email: "ana@example.com"}}
+}
+
+func main() {
+	e := flatql.Default()
+	if err := e.Query("user", GetUser{}); err != nil {
+		log.Fatal(err)
+	}
+
+	http.Handle("/wire", http.MaxBytesHandler(e, 1<<20))
+	log.Fatal(http.ListenAndServe(":8080", nil))
+}
+```
+
+`go run .` serves `POST /wire`. A client calls `user` with the input `{ID: 1}`,
+selects the fields it wants (`id`, `name`, `email`) and gets only those back; ID 2
+answers 404. Requests and responses are FlatBuffers: clients build them from the
+schema `e.FBS()` returns (see [Schema export](#schema-export)).
 
 A use case is any value with `Perform(ctx context.Context, input I) O`:
 
@@ -29,16 +78,11 @@ A use case is any value with `Perform(ctx context.Context, input I) O`:
 - `O.Failed() error` reports the failure, as an RFC 9457 problem in the response.
 - An optional `O.HTTPStatus() int` sets a success status, for example 201.
 
+Mutations and fields on your types register the same way:
+
 ```go
-type CreateUserUseCaseOutput struct {
-    entities.Failure
-    Data entities.User
-}
-
-func (CreateUserUseCaseOutput) HTTPStatus() int { return http.StatusCreated }
-
-// in a use case
-return Output{Failure: entities.Fail(flatql.NotFound("user not found"))}
+e.Mutation("createUser", CreateUser{})
+e.Field("User.posts", PostsByUsers{}) // batched: Perform(ctx, []User) with Data [][]Post
 ```
 
 Register everything before the first request: the engine freezes its schema when it

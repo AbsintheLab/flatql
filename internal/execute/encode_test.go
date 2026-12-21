@@ -2,52 +2,13 @@ package execute
 
 import (
 	"context"
-	"encoding/binary"
 	"reflect"
 	"strings"
 	"testing"
 
-	flatbuffers "github.com/google/flatbuffers/go"
-
+	"github.com/AbsintheLab/flatql/internal/testbody"
 	"github.com/AbsintheLab/flatql/internal/wire"
 )
-
-// Readers over the official flatbuffers.Table API: an oracle independent of package wire.
-
-func slot(id uint16) flatbuffers.VOffsetT { return flatbuffers.VOffsetT(4 + 2*id) }
-
-func rootTable(buf []byte) *flatbuffers.Table {
-	return &flatbuffers.Table{Bytes: buf, Pos: flatbuffers.UOffsetT(binary.LittleEndian.Uint32(buf))}
-}
-
-func childTable(t *flatbuffers.Table, id uint16) *flatbuffers.Table {
-	off := t.Offset(slot(id))
-	if off == 0 {
-		return nil
-	}
-	return &flatbuffers.Table{Bytes: t.Bytes, Pos: t.Indirect(t.Pos + flatbuffers.UOffsetT(off))}
-}
-
-func vectorLen(t *flatbuffers.Table, id uint16) int {
-	off := t.Offset(slot(id))
-	if off == 0 {
-		return -1
-	}
-	return t.VectorLen(flatbuffers.UOffsetT(off))
-}
-
-func vectorTable(t *flatbuffers.Table, id uint16, i int) *flatbuffers.Table {
-	start := t.Vector(flatbuffers.UOffsetT(t.Offset(slot(id)))) + flatbuffers.UOffsetT(i*4)
-	return &flatbuffers.Table{Bytes: t.Bytes, Pos: t.Indirect(start)}
-}
-
-func str(t *flatbuffers.Table, id uint16) string {
-	off := t.Offset(slot(id))
-	if off == 0 {
-		return ""
-	}
-	return string(t.ByteVector(t.Pos + flatbuffers.UOffsetT(off)))
-}
 
 func TestResultEncode(t *testing.T) {
 	t.Run("resolver values come from the memo", func(t *testing.T) {
@@ -58,13 +19,13 @@ func TestResultEncode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		data := childTable(vectorTable(rootTable(buf), 0, 0), 0)
+		data := testbody.Child(testbody.Table(testbody.Root(buf), 0, 0), 0)
 		users := fx.schema.Queries["users"].ID
 		var got []string
-		for i := range vectorLen(data, users) {
-			u := vectorTable(data, users, i)
-			for j := range vectorLen(u, 3) { // posts: User slot 3, after id, name, friend
-				got = append(got, str(u, 1)+":"+str(vectorTable(u, 3, j), 0))
+		for i := range testbody.Len(data, users) {
+			u := testbody.Table(data, users, i)
+			for j := range testbody.Len(u, 3) { // posts: User slot 3, after id, name, friend
+				got = append(got, testbody.String(u, 1)+":"+testbody.String(testbody.Table(u, 3, j), 0))
 			}
 		}
 		if want := "ann:ann-1 ann:ann-2 bob:bob-1 bob:bob-2 cid:cid-1 cid:cid-2"; strings.Join(got, " ") != want {
@@ -80,12 +41,12 @@ func TestResultEncode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		response := vectorTable(rootTable(buf), 0, 0)
-		u := vectorTable(childTable(response, 0), fx.schema.Queries["users"].ID, 0)
-		if str(u, 1) != "ann" || u.Offset(slot(field(fx.user, "bad").ID)) != 0 {
+		response := testbody.Table(testbody.Root(buf), 0, 0)
+		u := testbody.Table(testbody.Child(response, 0), fx.schema.Queries["users"].ID, 0)
+		if testbody.String(u, 1) != "ann" || u.Offset(testbody.Slot(field(fx.user, "bad").ID)) != 0 {
 			t.Fatal("want name present and bad absent")
 		}
-		if n := vectorLen(response, 1); n != 3 {
+		if n := testbody.Len(response, 1); n != 3 {
 			t.Fatalf("%d errors, want 3", n)
 		}
 	})
@@ -121,7 +82,7 @@ func TestResultEncode(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if n := vectorLen(rootTable(buf), 0); n != 2 {
+			if n := testbody.Len(testbody.Root(buf), 0); n != 2 {
 				t.Fatalf("%d responses, want 2", n)
 			}
 		})

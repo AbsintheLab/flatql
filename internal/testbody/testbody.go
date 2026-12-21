@@ -1,6 +1,8 @@
-// Package testbody builds request bodies for tests. It writes the request wire schema
-// of package request with flatbuffers.Builder directly, independent of the library's
-// own encoders, so tests in several packages share one builder. Only tests import it.
+// Package testbody holds helpers shared by the tests of several packages: a request
+// body builder, readers over the official FlatBuffers reader, and the benchmark
+// fixture. The builder writes the request wire schema of package request with
+// flatbuffers.Builder directly, independent of the library's own encoders. Only
+// tests import this package.
 package testbody
 
 import flatbuffers "github.com/google/flatbuffers/go"

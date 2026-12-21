@@ -2,7 +2,6 @@ package flatql
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"net/http"
@@ -154,12 +153,11 @@ func responses(t testing.TB, buf []byte) int {
 	if len(buf) < 4 {
 		t.Fatalf("body of %d bytes is not a Batch", len(buf))
 	}
-	tab := &flatbuffers.Table{Bytes: buf, Pos: flatbuffers.UOffsetT(binary.LittleEndian.Uint32(buf))}
-	off := tab.Offset(4)
-	if off == 0 {
+	n := testbody.Len(testbody.Root(buf), 0)
+	if n < 0 {
 		t.Fatal("Batch has no responses")
 	}
-	return tab.VectorLen(flatbuffers.UOffsetT(off))
+	return n
 }
 
 func TestNewDefaults(t *testing.T) {

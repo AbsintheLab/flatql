@@ -379,6 +379,34 @@ func TestEncodeLookup(t *testing.T) {
 	}
 }
 
+type Owner struct{ Name string }
+type TagsOut struct{ Data [][]string }
+type Tags struct{}
+
+func (Tags) Perform(context.Context, []Owner) TagsOut { return TagsOut{} }
+
+func TestEncodeLookupAbsent(t *testing.T) {
+	s := reflection.New()
+	if err := s.AddField("Owner.tags", Tags{}); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := s.Analyze(reflect.TypeOf(Owner{}))
+	tags := fieldOf(t, p, "tags")
+
+	absent := func(*reflection.Field, reflect.Value) (reflect.Value, error) { return reflect.Value{}, nil }
+	sel := append(all(p), Selection{Field: tags})
+	tab, err := encodeTable(t, p, Owner{Name: "p"}, sel, absent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off := tab.Offset(slot(tags.ID)); off != 0 {
+		t.Errorf("tags slot present at %d, want absent", off)
+	}
+	if name, ok := str(tab, 0); !ok || name != "p" {
+		t.Errorf("name = %q, %v; other fields must still be written", name, ok)
+	}
+}
+
 type BadText struct{}
 
 func (BadText) MarshalText() ([]byte, error) { return nil, errors.New("cannot marshal") }

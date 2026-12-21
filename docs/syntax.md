@@ -6,8 +6,9 @@ Companion to [requirements.md](requirements.md). This file fixes what user code 
 ## 1. Principle
 
 A flatQL operation **is** a use case: any value with a method
-`Perform(ctx context.Context, input I) O`. Existing use cases register unchanged; the
-controller layer shrinks to one line per operation.
+`Perform(ctx context.Context, input I) O`, or a plain function
+`func(ctx context.Context, input I) (T, error)` (D-17). Existing use cases register
+unchanged; the controller layer shrinks to one line per operation.
 
 ## 2. Engine
 
@@ -31,8 +32,8 @@ startup. There is no introspection option: `e.FBS()` gives the schema (D-15).
 
 ## 3. Registering operations
 
-Names are always explicit. Registration validates the `Perform` signature by reflection
-and returns an error on mismatch; the engine never panics at request time because of a
+Names are always explicit. Registration validates the `Perform` or function signature
+by reflection and returns an error on mismatch; the engine never panics at request time because of a
 bad registration.
 
 ```go
@@ -88,6 +89,30 @@ return Output{Failure: entities.Fail(flatql.NotFound("user not found"))}
 return Output{Failure: entities.Fail(&flatql.Problem{Status: 422, Title: "invalid email"})}
 ```
 
+### Function form
+
+A plain function registers like `http.HandleFunc`, with no output struct (D-17):
+
+```go
+type UserInput struct{ ID int32 }
+
+e.Query("user", func(ctx context.Context, in UserInput) (User, error) {
+    if in.ID != 1 {
+        return User{}, flatql.NotFound("user not found") // 404
+    }
+    return User{ID: 1, Name: "Ana"}, nil
+})
+```
+
+- `T` is the result, as `Data` is in the `Perform` form.
+- A non-nil error is the failure, as `Failed()` is; an error holding a nil pointer is
+  success. The RFC 9457 rules above apply.
+- The input is a named struct, or `struct{}` for none: `FBS()` names its table after it.
+- There is no success status: a function answers 200. Use the `Perform` form with
+  `HTTPStatus()` for 201.
+- A named function type that also has `Perform` registers through `Perform`.
+- Nothing else registers: `func(ctx, I) T` and other shapes return an error.
+
 ## 5. Nested fields (always batched)
 
 Entities do no I/O. A relation is a use case that receives the whole batch of parents
@@ -103,6 +128,8 @@ type ListPostsByUsersUseCaseOutput struct {
 
 func (u ListPostsByUsersUseCase) Perform(ctx context.Context, users []entities.User) ListPostsByUsersUseCaseOutput
 ```
+
+As a function: `func(ctx context.Context, users []User) ([][]Post, error)`.
 
 - `len(Data) != len(input)` is reported as an error for every parent of the batch.
 - An error fails the whole batch; there is no per-item error.

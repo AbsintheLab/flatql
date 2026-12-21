@@ -298,3 +298,81 @@ func TestOperationIDs(t *testing.T) {
 		t.Errorf("mutation id = %d, want 0 (independent from queries)", got)
 	}
 }
+
+// funcPerform is a named function type that also has Perform: Perform must win.
+type funcPerform func(context.Context, GetUserInput) (User, error)
+
+func (funcPerform) Perform(context.Context, GetUserInput) GetUserOutput { return GetUserOutput{} }
+
+func TestFuncOperation(t *testing.T) {
+	s := New()
+	getUser := func(_ context.Context, in GetUserInput) (User, error) {
+		return User{Name: fmt.Sprint("u", in.ID)}, nil
+	}
+	if err := s.AddQuery("user", getUser); err != nil {
+		t.Fatal(err)
+	}
+	op := s.Queries["user"]
+	if !op.Func || op.HasFailed || op.Input != reflect.TypeOf(GetUserInput{}) || op.Data.Table.Name != "User" || op.InputPlan == nil {
+		t.Fatalf("op = %+v", op)
+	}
+	res := op.Perform.Call([]reflect.Value{reflect.ValueOf(context.Background()), reflect.ValueOf(GetUserInput{ID: 7})})
+	if got := res[0].Interface().(User).Name; got != "u7" || !res[1].IsNil() {
+		t.Errorf("function through the plan returned %q, %v", got, res[1])
+	}
+	if err := s.AddMutation("count", func(context.Context, struct{}) (*int64, error) { return nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if m := s.Mutations["count"]; !m.Func || m.InputPlan != nil || !m.DataOptional {
+		t.Errorf("count = %+v", m)
+	}
+
+	t.Run("batched field", func(t *testing.T) {
+		if err := s.AddField("User.drafts", func(context.Context, []User) ([][]Post, error) { return nil, nil }); err != nil {
+			t.Fatal(err)
+		}
+		f := field(t, s.plans[reflect.TypeOf(User{})], "drafts")
+		if f.Resolver == nil || !f.Resolver.Func || f.Type.Kind != KindVector {
+			t.Fatalf("drafts = %+v", f)
+		}
+	})
+
+	t.Run("Perform wins", func(t *testing.T) {
+		s := New()
+		if err := s.AddQuery("user", funcPerform(nil)); err != nil {
+			t.Fatal(err)
+		}
+		if op := s.Queries["user"]; op.Func || !op.HasFailed {
+			t.Fatalf("op = %+v, want the Perform form", op)
+		}
+	})
+}
+
+func TestFuncOperationErrors(t *testing.T) {
+	var nilFunc func(context.Context, GetUserInput) (User, error)
+	cases := map[string]any{
+		"nil function":  nilFunc,
+		"no context":    func(int, GetUserInput) (User, error) { return User{}, nil },
+		"one parameter": func(context.Context) (User, error) { return User{}, nil },
+		"one result":    func(context.Context, GetUserInput) User { return User{} },
+		"no error":      func(context.Context, GetUserInput) (User, int) { return User{}, 0 },
+		"variadic":      func(context.Context, ...GetUserInput) (User, error) { return User{}, nil },
+		"unnamed input": func(context.Context, struct{ ID int64 }) (User, error) { return User{}, nil },
+		"no Perform":    struct{}{},
+	}
+	for name, uc := range cases {
+		t.Run(name, func(t *testing.T) {
+			s := New()
+			err := s.AddQuery("op", uc)
+			if err == nil || !strings.Contains(err.Error(), `"op"`) {
+				t.Fatalf("error = %v, want it to name the operation", err)
+			}
+			if !strings.Contains(err.Error(), performSignature) || !strings.Contains(err.Error(), funcSignature) {
+				t.Errorf("error = %v, want both accepted forms", err)
+			}
+			if len(s.Queries) != 0 || len(s.plans) != 0 || len(s.names) != 0 {
+				t.Errorf("failed registration left state: %d queries, %d plans", len(s.Queries), len(s.plans))
+			}
+		})
+	}
+}

@@ -155,6 +155,35 @@ func TestRootFailure(t *testing.T) {
 	})
 }
 
+// TestFuncCall runs the function form: (v, nil) is data, an error is a problem, an
+// error holding a nil pointer is success, and a panic is a 500.
+func TestFuncCall(t *testing.T) {
+	fx := newFixture(t)
+	res := mustExecute(t, fx.executor(true), context.Background(), query(
+		fx.root(false, "fnUser", UserInput{ID: 3}, sel(fx.user, "name")),
+		fx.root(false, "fnFail", nil, sel(fx.user, "id")),
+		fx.root(false, "fnTypedNil", nil, sel(fx.user, "name")),
+		fx.root(false, "fnBoom", nil, sel(fx.user, "id")),
+	))
+	if got := fx.rec.log(); got != "fnUser(3) fnFail fnTypedNil fnBoom" {
+		t.Fatalf("calls %s", got)
+	}
+	r := res.Responses[0]
+	if got := rootNames(r); got != "fnUser fnTypedNil" {
+		t.Fatalf("roots %q: failed roots must be absent, typed nil is success", got)
+	}
+	if got := r.Data[0].Value.Interface().(User); got.Name != "u3" {
+		t.Fatalf("fnUser data %+v", got)
+	}
+	want := []wire.Error{
+		{Title: "Not Found", Status: 404, Path: []string{"fnFail"}},
+		{Title: "Internal Server Error", Status: 500, Detail: "panic: kaboom", Path: []string{"fnBoom"}},
+	}
+	if !reflect.DeepEqual(r.Errors, want) {
+		t.Fatalf("errors\n got %+v\nwant %+v", r.Errors, want)
+	}
+}
+
 func TestCancel(t *testing.T) {
 	t.Run("cancelled before run", func(t *testing.T) {
 		fx := newFixture(t)

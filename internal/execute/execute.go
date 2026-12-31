@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"sync"
 
 	"github.com/AbsintheLab/flatql/internal/reflection"
 	"github.com/AbsintheLab/flatql/internal/request"
@@ -32,6 +33,21 @@ type Result struct {
 	Lookup    wire.Lookup // nil when the request selected no resolver field
 	dev       bool
 	statuses  []int // success status of every successful root field
+
+	// Kept here so the common request, one operation with one root field, costs one
+	// allocation.
+	run      run
+	response [1]wire.Response
+	scratch  request.Scratch
+}
+
+var resultPool = sync.Pool{New: func() any { return new(Result) }}
+
+// Release returns r to a pool once its responses are written. It is optional: a result
+// that is not released is garbage collected.
+func (r *Result) Release() {
+	*r = Result{} // the pool must not hold the request's values
+	resultPool.Put(r)
 }
 
 // run is the state of one request.
@@ -40,24 +56,34 @@ type run struct {
 	dev      bool
 	memo     map[*reflection.Field]*memo
 	statuses []int
+
+	status   [1]int            // first backing array of statuses
+	data     [1]wire.RootValue // first backing array of one response's Data
+	dataUsed bool
 }
 
 // Run parses and executes body. It returns an error only when ctx is done; every
 // other failure is a problem inside the responses.
 func (x *Executor) Run(ctx context.Context, body []byte) (*Result, error) {
-	results, err := x.parser.Parse(body)
-	return x.execute(ctx, results, err)
+	res := resultPool.Get().(*Result)
+	results, err := x.parser.ParseInto(&res.scratch, body)
+	return x.executeInto(res, ctx, results, err)
 }
 
-func (x *Executor) execute(ctx context.Context, results []request.Result, parseErr error) (*Result, error) {
-	r := &run{ctx: ctx, dev: x.dev}
-	res := &Result{dev: x.dev}
+func (x *Executor) executeInto(res *Result, ctx context.Context, results []request.Result, parseErr error) (*Result, error) {
+	res.dev = x.dev
+	res.run.ctx, res.run.dev = ctx, x.dev
+	r := &res.run
+	r.statuses = r.status[:0]
 	if parseErr != nil {
 		res.Responses = []wire.Response{{Errors: []wire.Error{badRequest(parseErr.Error(), nil)}}}
 		return res, nil
 	}
 
-	res.Responses = make([]wire.Response, len(results))
+	res.Responses = res.response[:]
+	if len(results) != 1 {
+		res.Responses = make([]wire.Response, len(results))
+	}
 	for i, pr := range results {
 		if pr.Err != nil {
 			res.Responses[i] = wire.Response{Errors: []wire.Error{badRequest(pr.Err.Detail, pr.Err.Path)}}
@@ -104,6 +130,9 @@ func (r *run) operation(op *request.Operation) (wire.Response, error) {
 			}
 			resp.Errors = append(resp.Errors, errs...)
 		}
+		if resp.Data == nil && !r.dataUsed {
+			resp.Data, r.dataUsed = r.data[:0], true
+		}
 		resp.Data = append(resp.Data, wire.RootValue{Op: f.Op, Value: data, Selection: f.Selection})
 	}
 	return resp, nil
@@ -115,8 +144,9 @@ type (
 )
 
 // call runs one Perform. A panic is recovered into a 500 problem: fasthttp does not
-// recover handler panics, so one bad use case would stop the server. status is the output's 2xx HTTPStatus(), or 200; the value's method set
-// excludes pointer-receiver methods, so those are ignored.
+// recover handler panics, so one bad use case would stop the server. status is the
+// output's 2xx HTTPStatus(), or 200; the value's method set excludes pointer-receiver
+// methods, so those are ignored.
 func (r *run) call(op *reflection.Operation, in reflect.Value) (data reflect.Value, status int, prob *wire.Error) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -124,7 +154,15 @@ func (r *run) call(op *reflection.Operation, in reflect.Value) (data reflect.Val
 			data, status, prob = reflect.Value{}, 0, &p
 		}
 	}()
-	res := op.Perform.Call([]reflect.Value{reflect.ValueOf(r.ctx), in})
+	if op.Direct != nil {
+		d, err := op.Direct(r.ctx, in)
+		if !isNil(err) {
+			p := r.problem(err)
+			return reflect.Value{}, 0, &p
+		}
+		return d, http.StatusOK, nil
+	}
+	res := op.Call(reflect.ValueOf(&r.ctx).Elem(), in)
 	var d reflect.Value
 	status = http.StatusOK
 	if op.Func {

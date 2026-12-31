@@ -24,9 +24,14 @@ type reader struct {
 
 func (r *reader) check(pos, size uint64) error {
 	if pos+size > uint64(len(r.buf)) {
-		return fmt.Errorf("%d bytes at offset %d are outside the %d-byte buffer", size, pos, len(r.buf))
+		return r.outside(pos, size)
 	}
 	return nil
+}
+
+// outside is apart so that check is inlined.
+func (r *reader) outside(pos, size uint64) error {
+	return fmt.Errorf("%d bytes at offset %d are outside the %d-byte buffer", size, pos, len(r.buf))
 }
 
 func (r *reader) u8(pos int) (uint8, error) {

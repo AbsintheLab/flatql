@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
 
 	flatbuffers "github.com/google/flatbuffers/go"
 )
@@ -25,10 +26,27 @@ type Variable struct {
 
 // DecodeRequest reads Request { operations: [Operation] } from untrusted bytes. Every
 // request pays for this fixed schema, so it is read without reflection, under the same
-// checks as Decode (TestDecodeRequest compares them). The []byte fields point into buf
-// and must not outlive it.
-func DecodeRequest(buf []byte) ([]Operation, error) {
-	r := &reader{buf: buf}
+// checks as Decode (TestDecodeRequest compares them). use gets the operations; it must
+// not keep them or their []byte fields, which point into buf. It is not called on an
+// error.
+func DecodeRequest(buf []byte, use func([]Operation)) error {
+	r := requests.Get().(*requestReader)
+	defer func() {
+		*r = requestReader{} // the pool must not hold the body
+		requests.Put(r)
+	}()
+	r.buf = buf
+	ops, err := r.operations()
+	if err != nil {
+		return err
+	}
+	use(ops)
+	return nil
+}
+
+var requests = sync.Pool{New: func() any { return new(requestReader) }}
+
+func (r *requestReader) operations() ([]Operation, error) {
 	pos, err := r.deref(0)
 	if err != nil {
 		return nil, fmt.Errorf("root: %w", err)
@@ -37,14 +55,27 @@ func DecodeRequest(buf []byte) ([]Operation, error) {
 	if err != nil {
 		return nil, err
 	}
-	return tables(r, t, 0, "operations", (*reader).operation)
+	return tables(&r.reader, t, 0, "operations", r.op[:], r.operation)
 }
 
-func (r *reader) operation(t table, op *Operation) (err error) {
+// requestReader has room for the common request, one operation with up to two
+// variables, so reading it allocates only the names.
+type requestReader struct {
+	reader
+	op   [1]Operation
+	vars [2]Variable
+	used bool // vars belong to an operation
+}
+
+func (r *requestReader) operation(t table, op *Operation) (err error) {
+	var room []Variable
+	if !r.used {
+		room, r.used = r.vars[:], true
+	}
 	if op.Document, err = r.bytes(t, 0); err != nil {
 		return at("document", err)
 	}
-	if op.Variables, err = tables(r, t, 1, "variables", (*reader).variable); err != nil {
+	if op.Variables, err = tables(&r.reader, t, 1, "variables", room, r.variable); err != nil {
 		return err
 	}
 	if op.Signature, err = r.bytes(t, 2); err != nil {
@@ -130,8 +161,9 @@ func (r *reader) bytes(t table, id int) ([]byte, error) {
 	return r.buf[start : start+n : start+n], nil
 }
 
-// tables reads a slot holding a vector of tables with three known slots each.
-func tables[T any](r *reader, t table, id int, name string, decode func(*reader, table, *T) error) ([]T, error) {
+// tables reads a slot holding a vector of tables with three known slots each, into
+// room when they fit.
+func tables[T any](r *reader, t table, id int, name string, room []T, decode func(table, *T) error) ([]T, error) {
 	start, n, ok, err := r.list(t, id, flatbuffers.SizeUOffsetT)
 	if err == nil {
 		err = r.fits(n)
@@ -142,13 +174,18 @@ func tables[T any](r *reader, t table, id int, name string, decode func(*reader,
 	if !ok {
 		return nil, nil
 	}
-	out := make([]T, n)
+	out := room
+	if n <= len(room) {
+		out = room[:n]
+	} else {
+		out = make([]T, n)
+	}
 	for i := range out {
 		pos, err := r.deref(start + i*flatbuffers.SizeUOffsetT)
 		if err == nil {
 			var et table
 			if et, err = r.open(pos, 3); err == nil {
-				err = decode(r, et, &out[i])
+				err = decode(et, &out[i])
 			}
 		}
 		if err != nil {

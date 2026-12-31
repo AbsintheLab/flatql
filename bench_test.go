@@ -52,6 +52,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 type bench struct {
 	engine, cold        *flatql.Engine
+	typed               *flatql.Engine // engine registered through flatql.Func
 	json                http.Handler
 	flatUser, flatUsers []byte
 	coldA, coldB        []byte // the user request, fields in two orders
@@ -68,7 +69,13 @@ func newBench(tb testing.TB) *bench {
 		return e
 	}
 
+	typed := flatql.Default()
+	if err := registerFuncs(typed); err != nil {
+		tb.Fatal(err)
+	}
+
 	return &bench{
+		typed:  typed,
 		engine: register(flatql.Config{}),
 		// A cache of one entry and two alternating documents: every request misses.
 		cold:      register(flatql.Config{PlanCacheSize: 1}),
@@ -192,8 +199,10 @@ func BenchmarkServe(b *testing.B) {
 		}
 	}
 	b.Run("flatql/user", run(f.engine, "/wire", f.flatUser))
+	b.Run("func/user", run(f.typed, "/wire", f.flatUser))
 	b.Run("json/user", run(f.json, "/user", f.jsonUser))
 	b.Run("flatql/users", run(f.engine, "/wire", f.flatUsers))
+	b.Run("func/users", run(f.typed, "/wire", f.flatUsers))
 	b.Run("json/users", run(f.json, "/users", f.jsonUsers))
 	// Alternating documents through a one-entry cache: parsing and validation every time.
 	b.Run("flatql/user-cold", run(f.cold, "/wire", f.coldA, f.coldB))

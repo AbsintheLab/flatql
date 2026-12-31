@@ -8,6 +8,7 @@
 package flatql
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -112,6 +113,12 @@ func (e *Engine) Mutation(name string, useCase any) error {
 // parent of a request at once and returns one result per parent, in order.
 func (e *Engine) Field(path string, useCase any) error {
 	return e.register(func() error { return e.schema.AddField(path, useCase) })
+}
+
+// Func wraps a function for Query, Mutation or Field. Registering Func(fn) is the same as
+// registering fn, except that requests call it directly instead of through reflection.
+func Func[I, T any](fn func(ctx context.Context, input I) (T, error)) any {
+	return reflection.NewTypedFunc(fn)
 }
 
 // errServing: validated documents are cached with pointers into the schema, so the

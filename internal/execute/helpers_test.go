@@ -380,3 +380,8 @@ func encoded(res *Result) ([]byte, error) {
 	err := res.Encode(func(b []byte) { out = bytes.Clone(b) })
 	return out, err
 }
+
+// execute runs results parsed or built by a test.
+func (x *Executor) execute(ctx context.Context, results []request.Result, parseErr error) (*Result, error) {
+	return x.executeInto(new(Result), ctx, results, parseErr)
+}

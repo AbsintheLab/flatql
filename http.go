@@ -1,11 +1,12 @@
 package flatql
 
 import (
+	"bytes"
 	"context"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/valyala/fasthttp"
 
@@ -17,6 +18,12 @@ const (
 	contentJSON   = "application/json"
 )
 
+// bodies holds read buffers. Like fasthttp's, they are reused after the request, which
+// is safe because decoding copies every string and []byte.
+var bodies = sync.Pool{New: func() any { return new(bytes.Buffer) }}
+
+const maxPooledBody = 64 << 10 // larger buffers, such as uploads, are not kept
+
 // ServeHTTP serves net/http and every router built on it, Gin included through
 // gin.WrapH. Body limits are the framework's job: wrap the engine with
 // http.MaxBytesHandler, since net/http has no default limit.
@@ -26,8 +33,14 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
+	body := bodies.Get().(*bytes.Buffer)
+	defer func() {
+		if body.Cap() <= maxPooledBody {
+			body.Reset()
+			bodies.Put(body)
+		}
+	}()
+	if _, err := body.ReadFrom(r.Body); err != nil {
 		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 			w.WriteHeader(http.StatusRequestEntityTooLarge)
 		} else {
@@ -36,9 +49,13 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	e.handle(r.Context(), body, r.Header.Get("Accept"), func(status int, contentType string, out []byte) {
+	accept := ""
+	if e.cfg.DevMode {
+		accept = r.Header.Get("Accept")
+	}
+	e.handle(r.Context(), body.Bytes(), accept, func(status int, contentType string, out []byte) {
 		if contentType != "" {
-			w.Header().Set("Content-Type", contentType)
+			w.Header()["Content-Type"] = []string{contentType}
 		}
 		w.WriteHeader(status)
 		if out != nil {
@@ -59,7 +76,11 @@ func (e *Engine) FastHTTP(ctx *fasthttp.RequestCtx) {
 		ctx.SetStatusCode(http.StatusMethodNotAllowed)
 		return
 	}
-	e.handle(ctx, ctx.PostBody(), string(ctx.Request.Header.Peek("Accept")), func(status int, contentType string, out []byte) {
+	accept := ""
+	if e.cfg.DevMode {
+		accept = string(ctx.Request.Header.Peek("Accept"))
+	}
+	e.handle(ctx, ctx.PostBody(), accept, func(status int, contentType string, out []byte) {
 		if contentType != "" {
 			ctx.SetContentType(contentType)
 		}
@@ -69,7 +90,7 @@ func (e *Engine) FastHTTP(ctx *fasthttp.RequestCtx) {
 }
 
 // handle runs one request for both servers and calls send once with the status, content
-// type and body, which send must not keep. The status comes after encoding, because
+// type and body, which send must not keep. accept is only read in dev mode. The status comes after encoding, because
 // encoding may turn a root field that cannot be written into an error.
 func (e *Engine) handle(ctx context.Context, body []byte, accept string, send func(status int, contentType string, out []byte)) {
 	x, err := e.executor()
@@ -94,4 +115,5 @@ func (e *Engine) handle(ctx context.Context, body []byte, accept string, send fu
 	if err != nil {
 		send(http.StatusInternalServerError, "", nil)
 	}
+	res.Release()
 }

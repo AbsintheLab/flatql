@@ -1,8 +1,10 @@
 package flatql
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -216,5 +218,45 @@ func TestConcurrentFirstRequest(t *testing.T) {
 			}
 		}
 	})
+	wg.Wait()
+}
+
+// TestConcurrentRequests checks that the pooled request state never leaks between
+// requests: failing, single and batched-field requests run at once.
+func TestConcurrentRequests(t *testing.T) {
+	e := Default()
+	if err := testbody.Register(e); err != nil {
+		t.Fatal(err)
+	}
+	post := func(body []byte) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		e.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body)))
+		return w
+	}
+	users := post(testbody.UsersRequest()).Body.Bytes()
+
+	var wg sync.WaitGroup
+	for g := range 8 {
+		wg.Go(func() {
+			for i := range 200 {
+				id := int32((g*31+i)%testbody.BenchUsers + 1)
+				data, err := testbody.Data(post(testbody.UserRequest(id, "id", "name")).Body.Bytes())
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				u := testbody.Child(data, 0)
+				if got := u.GetInt32Slot(testbody.Slot(0), 0); got != id || testbody.String(u, 1) != fmt.Sprintf("user %d", id) {
+					t.Errorf("asked user %d, got %d %q", id, got, testbody.String(u, 1))
+				}
+				if w := post(testbody.UserRequest(id, "nope")); w.Code != http.StatusBadRequest {
+					t.Errorf("unknown field: status %d", w.Code)
+				}
+				if i%20 == 0 && !bytes.Equal(post(testbody.UsersRequest()).Body.Bytes(), users) {
+					t.Error("users answer changed")
+				}
+			}
+		})
+	}
 	wg.Wait()
 }

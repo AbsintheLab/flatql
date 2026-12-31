@@ -12,7 +12,8 @@ import (
 type Operation struct {
 	ID           uint16 // slot in the root data table: registration order per root type; 0 for resolvers
 	Name         string
-	Perform      reflect.Value // bound Perform method, or the function itself
+	perform      reflect.Value // Perform as a function of its receiver, or the function itself
+	receiver     reflect.Value // invalid for a function
 	Input        reflect.Type
 	InputPlan    *Plan // nil for an unnamed empty struct{} input and for field resolvers
 	Data         Type  // for field resolvers, the element type of Data
@@ -21,6 +22,39 @@ type Operation struct {
 	HasFailed    bool
 	HasStatus    bool // the output has HTTPStatus() int
 	Func         bool // Perform is a plain function returning (T, error), not O
+
+	// Direct calls a TypedFunc without reflection; nil for the other forms.
+	Direct func(ctx context.Context, in reflect.Value) (reflect.Value, error)
+}
+
+// TypedFunc is a function whose types were known at compile time.
+type TypedFunc struct {
+	fn     reflect.Value
+	direct func(ctx context.Context, in reflect.Value) (reflect.Value, error)
+}
+
+func NewTypedFunc[I, T any](fn func(context.Context, I) (T, error)) *TypedFunc {
+	return &TypedFunc{fn: reflect.ValueOf(fn), direct: func(ctx context.Context, in reflect.Value) (reflect.Value, error) {
+		var arg I
+		if in.CanAddr() {
+			arg = *in.Addr().Interface().(*I) // unlike in.Interface(), does not allocate
+		} else {
+			arg = in.Interface().(I)
+		}
+		data, err := fn(ctx, arg)
+		return reflect.ValueOf(&data).Elem(), err
+	}}
+}
+
+// Call runs the use case. ctx is a value of type context.Context itself, not of the
+// concrete context: reflect would then check on every call that it implements the
+// interface.
+func (op *Operation) Call(ctx, in reflect.Value) []reflect.Value {
+	if op.Func {
+		return op.perform.Call([]reflect.Value{ctx, in})
+	}
+	// Calling a bound method allocates; passing the receiver does not.
+	return op.perform.Call([]reflect.Value{op.receiver, ctx, in})
 }
 
 const (
@@ -145,6 +179,15 @@ func operation(name string, useCase any) (*Operation, reflect.Type, error) {
 		return nil, nil, errors.New("use case is nil")
 	}
 
+	if tf, ok := useCase.(*TypedFunc); ok {
+		op, data, err := function(name, tf.fn)
+		if err != nil {
+			return nil, nil, err
+		}
+		op.Direct = tf.direct
+		return op, data, nil
+	}
+
 	// A Perform method wins, even on a named function type (D-17).
 	m := v.MethodByName("Perform")
 	if !m.IsValid() {
@@ -174,7 +217,8 @@ func operation(name string, useCase any) (*Operation, reflect.Type, error) {
 		return nil, nil, err
 	}
 
-	return &Operation{Name: name, Perform: m, Input: mt.In(1), DataIndex: data.Index, HasFailed: hasFailed, HasStatus: out.Implements(statusType)}, data.Type, nil
+	method, _ := v.Type().MethodByName("Perform")
+	return &Operation{Name: name, perform: method.Func, receiver: v, Input: mt.In(1), DataIndex: data.Index, HasFailed: hasFailed, HasStatus: out.Implements(statusType)}, data.Type, nil
 }
 
 // function checks the plain function form: its second result is the error, its first
@@ -192,7 +236,7 @@ func function(name string, v reflect.Value) (*Operation, reflect.Type, error) {
 	if in := t.In(1); in.Kind() == reflect.Struct && in.Name() == "" && in.NumField() > 0 {
 		return nil, nil, fmt.Errorf("input %s must be a named type; %s", in, want)
 	}
-	return &Operation{Name: name, Perform: v, Input: t.In(1), Func: true}, t.Out(0), nil
+	return &Operation{Name: name, perform: v, Input: t.In(1), Func: true}, t.Out(0), nil
 }
 
 // failedMethod reports whether out has Failed() error. A missing method is allowed:

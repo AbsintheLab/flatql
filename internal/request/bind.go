@@ -31,14 +31,14 @@ func (b *binder) find(name string) *wireVariable {
 
 // bind applies one request's variables to a cached document: it decodes root inputs,
 // drops selections by @include and @skip, and merges duplicate fields.
-func (d *document) bind(vars []wireVariable) (*Operation, *Error) {
+func (d *document) bind(vars []wireVariable, out *bound) *Error {
 	var b binder
 	if len(vars) > maxScan {
 		b.index = make(map[string]*wireVariable, len(vars))
 	}
 	for i := range vars {
 		if b.find(vars[i].Name) != nil {
-			return nil, errorf(nil, "variable %q is defined twice", vars[i].Name)
+			return errorf(nil, "variable %q is defined twice", vars[i].Name)
 		}
 		b.vars = vars[:i+1]
 		if b.index != nil {
@@ -48,22 +48,23 @@ func (d *document) bind(vars []wireVariable) (*Operation, *Error) {
 	// Checked up front, so a missing variable is reported even under a dropped selection.
 	for _, name := range d.vars {
 		if b.find(name) == nil {
-			return nil, errorf(nil, "variable %q is not defined", name)
+			return errorf(nil, "variable %q is not defined", name)
 		}
 	}
 
-	fields := slices.Clone(d.fields)
-	if fields == nil {
+	fields := append(out.field[:0], d.fields...)
+	if d.fields == nil {
 		fields = b.fields(d.roots)
 	}
 	for i := range fields {
 		in, e := b.input(&fields[i])
 		if e != nil {
-			return nil, e
+			return e
 		}
 		fields[i].Input = in
 	}
-	return &Operation{Mutation: d.mutation, Fields: fields}, nil
+	out.op = Operation{Mutation: d.mutation, Fields: fields}
+	return nil
 }
 
 // fields merges the kept roots by operation, without decoding their inputs.

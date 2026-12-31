@@ -3,6 +3,7 @@ package wire
 import (
 	"math/rand/v2"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/AbsintheLab/flatql/internal/reflection"
@@ -27,7 +28,13 @@ func TestDecodeRequest(t *testing.T) {
 	accepted, rejected := 0, 0
 	check := func(b []byte) {
 		t.Helper()
-		got, gotErr := DecodeRequest(b)
+		var got []Operation
+		gotErr := DecodeRequest(b, func(ops []Operation) {
+			got = slices.Clone(ops)
+			for i := range got {
+				got[i].Variables = slices.Clone(got[i].Variables)
+			}
+		})
 		v, wantErr := Decode(b, p)
 		if (gotErr == nil) != (wantErr == nil) {
 			t.Fatalf("%x: got error %v, generic decoder %v", b, gotErr, wantErr)

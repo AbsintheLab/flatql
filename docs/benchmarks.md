@@ -1,13 +1,12 @@
 # flatQL — Benchmarks
 
-Baseline for NFR-04, recorded on 2026-12-21 (spec 007). There is no target: these
-numbers hold only for the machine below and serve as the point later changes are
-measured against.
+Results for NFR-04, recorded on 2026-12-31. There is no target: these numbers hold only
+for the machine below and serve as the point later changes are measured against.
 
-- Go: go1.27.5, linux/amd64
-- CPU: 13th Gen Intel(R) Core(TM) i5-1335U
-- Command: `go test -run='^$' -bench=. -benchmem -count=5 ./...`
-- Values: median of the 5 runs
+- Go: go1.27.5, windows/amd64
+- CPU: Intel(R) Core(TM) i5-14400F, a desktop in use
+- `BenchmarkServe` and `BenchmarkRoundTrip`: `-cpu 1 -benchtime=50ms`, minimum of 12 runs
+- `BenchmarkEncode`: `-benchtime=100ms`, median of 5 runs
 
 ## Scenarios
 
@@ -27,19 +26,36 @@ A whole request through `ServeHTTP` with `httptest`, the same overhead on both s
 
 | Scenario | Side | ns/op | B/op | allocs/op |
 |---|---|---:|---:|---:|
-| user | flatQL | 11899 | 8685 | 61 |
-| user | JSON | 7511 | 6733 | 27 |
-| users | flatQL | 332239 | 219386 | 2194 |
-| users | JSON | 97647 | 30929 | 124 |
-| user-cold | flatQL | 17485 | 11009 | 101 |
+| user | flatQL | 3053 | 6321 | 24 |
+| user | JSON | 2875 | 6720 | 27 |
+| users | flatQL | 39805 | 37192 | 40 |
+| users | JSON | 47781 | 30802 | 124 |
 
-| Scenario | flatQL / JSON ns | B | allocs |
-|---|---:|---:|---:|
-| user | 1.58 | 1.29 | 2.26 |
-| users | 3.40 | 7.09 | 17.69 |
+Single runs move by more than the gap between the sides, so the sides were also timed
+in alternating blocks inside one process: 90 rounds, about 35 ms or more per block.
+Median ratio to the JSON time of the same round; below 1 is faster than JSON:
 
-A plan cache miss (user-cold against user) costs 1.47× the time, 1.27× the bytes and
-1.66× the allocations of a hit.
+| Scenario | Registered as | 1 CPU | 4 CPUs | 16 CPUs |
+|---|---|---:|---:|---:|
+| user | `Perform` | 0.99 | 1.02 | 0.99 |
+| user | `flatql.Func` | 0.92 | 0.95 | 0.91 |
+| users | `Perform` | 0.89 | 0.96 | 0.99 |
+| users | `flatql.Func` | 0.85 | 0.95 | 0.93 |
+
+The quarter of the rounds on each side of these medians spreads by 5 to 20%: the machine
+was in use. `BenchmarkServe` runs the `flatql.Func` form as `func/user` and `func/users`.
+
+## Round trip over HTTP (`BenchmarkRoundTrip`)
+
+One client on loopback with keep-alive, until it has read every selected field: JSON
+through `json.Unmarshal`, flatQL from the buffer. Request bodies are built beforehand.
+
+| Scenario | Side | ns/op | B/op | allocs/op |
+|---|---|---:|---:|---:|
+| user | flatQL | 35317 | 8079 | 96 |
+| user | JSON | 34354 | 8401 | 93 |
+| users | flatQL | 127445 | 80885 | 1023 |
+| users | JSON | 203303 | 78821 | 908 |
 
 ## Format only: `wire.Encode` vs `json.Marshal` (`BenchmarkEncode`)
 
@@ -48,27 +64,27 @@ the DTO.
 
 | Scenario | Side | ns/op | B/op | allocs/op |
 |---|---|---:|---:|---:|
-| user | flatQL | 1012 | 528 | 6 |
-| user | JSON | 668 | 160 | 3 |
-| users | flatQL | 175417 | 100036 | 1504 |
-| users | JSON | 80797 | 22056 | 104 |
-
-| Scenario | flatQL / JSON ns | B | allocs |
-|---|---:|---:|---:|
-| user | 1.51 | 3.30 | 2.00 |
-| users | 2.17 | 4.54 | 14.46 |
+| user | flatQL | 251 | 112 | 1 |
+| user | JSON | 363 | 160 | 3 |
+| users | flatQL | 31536 | 13585 | 1 |
+| users | JSON | 45382 | 22102 | 104 |
 
 ## Reading
 
-- In this baseline flatQL is slower than the JSON endpoint and allocates more, in both
-  scenarios and at both levels.
-- The gap grows with the list and its batched resolver: encoding 100 users with their
-  posts allocates about 15 times per user, against about 1 for JSON. The encoder's
-  per-table allocations are the first place to look (NFR-03).
-- Execution adds to the encoder's cost on the users path (2194 allocations end to end
-  against 1504 for encoding alone).
+- In the handler, use cases registered through `Perform` tie with JSON on the small
+  request, and `flatql.Func` is 5 to 9% faster than JSON. On the list flatQL is up to 15%
+  faster.
+- Over a round trip the list is about 37% faster with flatQL, because its client reads
+  the buffer instead of parsing it. The small request ties: HTTP dominates it.
+- Encoding alone takes flatQL about 0.7 times the time of JSON.
+- `flatql.Func` gains by calling the use case directly; the other forms go through
+  `reflect.Value.Call`.
+- The first baseline (2026-12-21, another machine) had flatQL at 1.58 times JSON on user
+  and 3.40 times on users, with 61 and 2194 allocations.
 
 ## Load: loopback servers (`TestLoad`, spec 008)
+
+Recorded before the request path was optimized; not measured again.
 
 ```
 go test -tags load ./tests/loadtest -v

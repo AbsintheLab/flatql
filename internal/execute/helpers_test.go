@@ -1,6 +1,7 @@
 package execute
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"reflect"
@@ -371,4 +372,16 @@ func TestHelpers(t *testing.T) {
 	if got := results[0].Operation.Fields[0].Op.Name; got != "users" {
 		t.Fatalf("root %s", got)
 	}
+}
+
+// encoded returns a copy of the encoded result.
+func encoded(res *Result) ([]byte, error) {
+	var out []byte
+	err := res.Encode(func(b []byte) { out = bytes.Clone(b) })
+	return out, err
+}
+
+// execute runs results parsed or built by a test.
+func (x *Executor) execute(ctx context.Context, results []request.Result, parseErr error) (*Result, error) {
+	return x.executeInto(new(Result), ctx, results, parseErr)
 }

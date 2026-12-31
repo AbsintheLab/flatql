@@ -79,7 +79,7 @@ func TestStatus(t *testing.T) {
 		if got := res.Status(); got != 200 {
 			t.Fatalf("before encoding: %d", got)
 		}
-		if _, err := res.Encode(); err != nil {
+		if _, err := encoded(res); err != nil {
 			t.Fatal(err)
 		}
 		if got := res.Status(); got != 500 {

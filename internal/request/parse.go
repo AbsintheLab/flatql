@@ -29,7 +29,8 @@ type Operation struct {
 type Field struct {
 	Op        *reflection.Operation
 	Input     reflect.Value
-	Selection []wire.Selection
+	Selection []wire.Selection // shared by requests of a cached document: read-only
+	args      string           // variable holding the input
 }
 
 // Error is an operation error. Details never suggest names, so they do not reveal
@@ -53,11 +54,28 @@ func errorf(path []string, format string, a ...any) *Error {
 // Parse reads a request body. A malformed body or a batch over the limit fails the
 // whole request; any other problem fails only its own operation.
 func (p *Parser) Parse(body []byte) ([]Result, error) {
-	v, err := wire.Decode(body, p.requestPlan)
-	if err != nil {
-		return nil, fmt.Errorf("request: %w", err)
+	return p.ParseInto(new(Scratch), body)
+}
+
+// Scratch is room for the usual request of one operation. The results may point into
+// it, so it must be zeroed before its next use, once they are no longer needed.
+type Scratch struct {
+	results [1]Result
+	bound   [1]bound
+}
+
+// ParseInto is Parse with its memory given by the caller.
+func (p *Parser) ParseInto(s *Scratch, body []byte) (results []Result, err error) {
+	// Nothing keeps the operations after Parse: documents and inputs are decoded with
+	// copies.
+	decodeErr := wire.DecodeRequest(body, func(ops []wireOperation) { results, err = p.operations(s, ops) })
+	if decodeErr != nil {
+		return nil, fmt.Errorf("request: %w", decodeErr)
 	}
-	ops := v.Addr().Interface().(*wireRequest).Operations
+	return results, err
+}
+
+func (p *Parser) operations(s *Scratch, ops []wireOperation) ([]Result, error) {
 	switch {
 	case len(ops) == 0:
 		return nil, errors.New("request has no operations")
@@ -65,35 +83,45 @@ func (p *Parser) Parse(body []byte) ([]Result, error) {
 		return nil, fmt.Errorf("request has %d operations, the limit is %d", len(ops), p.cfg.MaxBatch)
 	}
 
-	results := make([]Result, len(ops))
+	results, bounds := s.results[:], s.bound[:]
+	if len(ops) != 1 {
+		results, bounds = make([]Result, len(ops)), make([]bound, len(ops))
+	}
 	for i := range ops {
-		op, e := p.operation(&ops[i])
-		results[i] = Result{Operation: op, Err: e}
+		if e := p.operation(&ops[i], &bounds[i]); e != nil {
+			results[i].Err = e
+		} else {
+			results[i].Operation = &bounds[i].op
+		}
 	}
 	return results, nil
 }
 
-func (p *Parser) operation(w *wireOperation) (*Operation, *Error) {
+// bound is an operation with room for its usual single root field.
+type bound struct {
+	op    Operation
+	field [1]Field
+}
+
+func (p *Parser) operation(w *wireOperation, out *bound) *Error {
 	// Checked before the cache lookup: a cached document does not vouch for a copy.
 	if len(p.cfg.HMACKey) > 0 {
 		m := hmac.New(sha256.New, p.cfg.HMACKey)
 		m.Write(w.Document)
 		if !hmac.Equal(w.Signature, m.Sum(nil)) {
-			return nil, errorf(nil, "invalid signature")
+			return errorf(nil, "invalid signature")
 		}
 	}
 	d, e := p.document(w.Document)
 	if e != nil {
-		return nil, e
+		return e
 	}
-	return d.bind(w.Variables)
+	return d.bind(w.Variables, out)
 }
 
-// document returns the validated document for b, from the cache when possible. The
-// key is sha256, so a crafted collision cannot swap another client's cached plan.
+// document returns the validated document for b, from the cache when possible.
 func (p *Parser) document(b []byte) (*document, *Error) {
-	key := sha256.Sum256(b)
-	if d := p.cache.get(key); d != nil {
+	if d := p.cache.get(b); d != nil {
 		return d, nil
 	}
 	v, err := wire.Decode(b, p.documentPlan)
@@ -104,6 +132,6 @@ func (p *Parser) document(b []byte) (*document, *Error) {
 	if e != nil {
 		return nil, e
 	}
-	p.cache.put(key, d)
+	p.cache.put(b, d)
 	return d, nil
 }

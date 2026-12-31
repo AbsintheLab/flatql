@@ -111,6 +111,8 @@ e.Query("user", func(ctx context.Context, in UserInput) (User, error) {
 - There is no success status: a function answers 200. Use the `Perform` form with
   `HTTPStatus()` for 201.
 - A named function type that also has `Perform` registers through `Perform`.
+- `flatql.Func(fn)` registers the same as `fn`, for `Query`, `Mutation` and `Field`, and
+  is called without reflection (D-18). The rules above still apply.
 - Nothing else registers: `func(ctx, I) T` and other shapes return an error.
 
 ## 5. Nested fields (always batched)

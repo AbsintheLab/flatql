@@ -50,7 +50,7 @@ func TestAddOperation(t *testing.T) {
 	if op.Data.Kind != KindTable || op.Data.Table.Name != "User" || op.DataOptional || !op.HasFailed {
 		t.Errorf("data = %+v optional %v failed %v", op.Data, op.DataOptional, op.HasFailed)
 	}
-	out := op.Perform.Call([]reflect.Value{reflect.ValueOf(context.Background()), reflect.ValueOf(GetUserInput{ID: 7})})[0]
+	out := op.Call(reflect.ValueOf(new(context.Background())).Elem(), reflect.ValueOf(GetUserInput{ID: 7}))[0]
 	if got := out.FieldByIndex(op.DataIndex).Interface().(User).Name; got != "u7" {
 		t.Errorf("Perform through the plan returned %q, want u7", got)
 	}
@@ -316,7 +316,7 @@ func TestFuncOperation(t *testing.T) {
 	if !op.Func || op.HasFailed || op.Input != reflect.TypeOf(GetUserInput{}) || op.Data.Table.Name != "User" || op.InputPlan == nil {
 		t.Fatalf("op = %+v", op)
 	}
-	res := op.Perform.Call([]reflect.Value{reflect.ValueOf(context.Background()), reflect.ValueOf(GetUserInput{ID: 7})})
+	res := op.Call(reflect.ValueOf(new(context.Background())).Elem(), reflect.ValueOf(GetUserInput{ID: 7}))
 	if got := res[0].Interface().(User).Name; got != "u7" || !res[1].IsNil() {
 		t.Errorf("function through the plan returned %q, %v", got, res[1])
 	}

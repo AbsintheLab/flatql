@@ -40,15 +40,15 @@ func TestNew(t *testing.T) {
 
 	t.Run("plans built once", func(t *testing.T) {
 		p := newParser(t, defaultConfig())
-		req, docPlan := p.requestPlan, p.documentPlan
-		if req == nil || docPlan == nil {
-			t.Fatal("request plans not built by New")
+		docPlan := p.documentPlan
+		if docPlan == nil {
+			t.Fatal("document plan not built by New")
 		}
 		if _, e := parseOne(t, p, doc(f("users", f("id")))); e != nil {
 			t.Fatal(e)
 		}
-		if p.requestPlan != req || p.documentPlan != docPlan {
-			t.Fatal("Parse replaced the request plans")
+		if p.documentPlan != docPlan {
+			t.Fatal("Parse replaced the document plan")
 		}
 	})
 

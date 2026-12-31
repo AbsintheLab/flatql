@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"github.com/AbsintheLab/flatql/internal/reflection"
+	"github.com/AbsintheLab/flatql/internal/wire"
 )
 
 // Refs chooses how a selection may reference a field (FR-05).
@@ -34,23 +35,12 @@ type Config struct {
 	HMACKey       []byte // empty disables signing
 }
 
-// The request wire schema. Slot IDs follow declaration order; the types are read with
-// wire.Decode, which bounds-checks every offset of the untrusted body.
-type wireRequest struct {
-	Operations []wireOperation
-}
-
-type wireOperation struct {
-	Document  []byte // nested buffer: the plan cache key and the HMAC input
-	Variables []wireVariable
-	Signature []byte
-}
-
-type wireVariable struct {
-	Name  string
-	Input []byte // nested buffer: the root field's input table
-	Bool  bool   // value for @include and @skip
-}
+// The request wire schema: wire reads the operations, and wire.Decode the document
+// below. Slot IDs follow declaration order.
+type (
+	wireOperation = wire.Operation
+	wireVariable  = wire.Variable
+)
 
 type wireDocument struct {
 	Mutation   bool
@@ -81,7 +71,6 @@ type Parser struct {
 	mutations    map[string]*reflection.Operation
 	queryIDs     []*reflection.Operation
 	mutationIDs  []*reflection.Operation
-	requestPlan  *reflection.Plan
 	documentPlan *reflection.Plan
 	cache        *cache
 }
@@ -104,10 +93,6 @@ func New(s *reflection.Schema, c Config) (*Parser, error) {
 
 	// A private schema, so the request types never collide with user type names.
 	rs := reflection.New()
-	req, err := rs.Analyze(reflect.TypeFor[wireRequest]())
-	if err != nil {
-		return nil, err
-	}
 	doc, err := rs.Analyze(reflect.TypeFor[wireDocument]())
 	if err != nil {
 		return nil, err
@@ -118,7 +103,6 @@ func New(s *reflection.Schema, c Config) (*Parser, error) {
 		mutations:    s.Mutations,
 		queryIDs:     byID(s.Queries),
 		mutationIDs:  byID(s.Mutations),
-		requestPlan:  req,
 		documentPlan: doc,
 		cache:        newCache(c.CacheSize),
 	}, nil

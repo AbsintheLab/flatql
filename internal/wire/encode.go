@@ -6,7 +6,7 @@ package wire
 import (
 	"encoding"
 	"errors"
-	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"sync"
@@ -25,167 +25,151 @@ type Selection struct {
 // Lookup returns the value of a resolver field for one parent value.
 type Lookup func(f *reflection.Field, parent reflect.Value) (reflect.Value, error)
 
-var builders = sync.Pool{New: func() any { return flatbuffers.NewBuilder(1024) }}
+var encoders = sync.Pool{New: func() any { return &encoder{} }}
 
 type encoder struct {
-	b      *flatbuffers.Builder
+	b      builder
 	lookup Lookup
+
+	// Stacks shared by nested tables and vectors: each pushes above its caller's part
+	// and truncates back, so one request reuses the same memory.
+	entries []entry
+	offs    []flatbuffers.UOffsetT
 }
 
 func newEncoder(lookup Lookup) *encoder {
-	return &encoder{b: builders.Get().(*flatbuffers.Builder), lookup: lookup}
+	e := encoders.Get().(*encoder)
+	e.lookup = lookup
+	e.b.reset()
+	return e
 }
 
-// release returns the builder to the pool; callers copy the finished bytes first.
+// release returns the encoder to the pool; the finished bytes are invalid afterwards.
 func (e *encoder) release() {
-	e.b.Reset()
-	builders.Put(e.b)
+	e.lookup = nil
+	e.entries, e.offs = e.entries[:0], e.offs[:0]
+	encoders.Put(e)
 }
 
-// entry is one slot to write in the table being built.
-type entry struct {
-	id       uint16
-	typ      *reflection.Type
-	optional bool
-	value    reflect.Value
-	children []Selection
-	path     string
-}
-
-func (e *encoder) table(p *reflection.Plan, v reflect.Value, sel []Selection, path string) (flatbuffers.UOffsetT, error) {
-	entries := make([]entry, 0, len(sel))
-	for _, s := range sel {
-		f := s.Field
-		fpath := join(path, f.Name)
-		fv, err := fieldValue(f, v, e.lookup, fpath)
+func (e *encoder) table(v reflect.Value, sel []Selection) (flatbuffers.UOffsetT, error) {
+	base := len(e.entries)
+	for i := range sel {
+		f := sel[i].Field
+		fv, err := fieldValue(f, v, e.lookup)
 		if err != nil {
-			return 0, err
+			return 0, at(f.Name, err)
 		}
 		if !fv.IsValid() {
 			continue // a lookup marks a failed resolver field absent; its error is reported elsewhere
 		}
-		entries = append(entries, entry{id: f.ID, typ: &f.Type, optional: f.Optional, value: fv, children: s.Children, path: fpath})
+		if err := e.push(f.ID, &f.Type, f.Optional, fv, sel[i].Children); err != nil {
+			return 0, at(f.Name, err)
+		}
 	}
-	return e.object(entries)
+	return e.object(base), nil
 }
 
 // fieldValue reads a struct field, or asks lookup for a resolver field. Both the
 // FlatBuffers and the JSON writers use it.
-func fieldValue(f *reflection.Field, parent reflect.Value, lookup Lookup, path string) (reflect.Value, error) {
+func fieldValue(f *reflection.Field, parent reflect.Value, lookup Lookup) (reflect.Value, error) {
 	if f.Index != nil {
-		return parent.FieldByIndex(f.Index), nil
+		return parent.Field(f.Index[0]), nil // embedded fields are rejected, so an index has one step
 	}
 	if lookup == nil {
-		return reflect.Value{}, fmt.Errorf("%s: resolver field without a lookup", path)
+		return reflect.Value{}, errors.New("resolver field without a lookup")
 	}
-	v, err := lookup(f, parent)
-	if err != nil {
-		return reflect.Value{}, fmt.Errorf("%s: %w", path, err)
-	}
-	return v, nil
+	return lookup(f, parent)
 }
 
-// object builds a table. FlatBuffers needs every string, vector and child table
-// finished before the parent starts, hence the two passes.
-func (e *encoder) object(entries []entry) (flatbuffers.UOffsetT, error) {
-	offsets := make([]flatbuffers.UOffsetT, len(entries))
-	absent := make([]bool, len(entries))
-	slots := 0
-	for i := range entries {
-		en := &entries[i]
-		if en.optional {
-			if en.value.IsNil() {
-				absent[i] = true
-				continue
-			}
-			en.value = en.value.Elem()
+// push adds one slot to the current table; a nil optional stays absent. FlatBuffers
+// needs every string, vector and child table finished before the parent starts, so
+// they are built here and object writes the table after them.
+func (e *encoder) push(id uint16, typ *reflection.Type, optional bool, v reflect.Value, children []Selection) error {
+	if optional {
+		if v.IsNil() {
+			return nil
 		}
-		slots = max(slots, int(en.id)+1)
-		if !isScalar(en.typ.Kind) {
-			off, err := e.reference(en.typ, en.value, en.children, en.path)
-			if err != nil {
-				return 0, err
-			}
-			offsets[i] = off
-		}
+		v = v.Elem()
 	}
+	en := entry{id: id, kind: typ.Kind, optional: optional}
+	if isScalar(typ.Kind) {
+		en.bits = scalarBits(typ.Kind, v)
+	} else {
+		off, err := e.reference(typ, v, children)
+		if err != nil {
+			return err
+		}
+		en.off = off
+	}
+	e.entries = append(e.entries, en)
+	return nil
+}
 
-	e.b.StartObject(slots)
-	for i, en := range entries {
-		if absent[i] {
-			continue
-		}
-		switch {
-		case isScalar(en.typ.Kind) && (en.optional || !en.value.IsZero()):
-			// Non-nil optionals are written even at their default, so readers see them.
-			prependScalar(e.b, en.typ.Kind, en.value)
-			e.b.Slot(int(en.id))
-		case !isScalar(en.typ.Kind):
-			e.b.PrependUOffsetTSlot(int(en.id), offsets[i], 0)
-		}
-	}
-	return e.b.EndObject(), nil
+// object writes the entries above base as one table and pops them.
+func (e *encoder) object(base int) flatbuffers.UOffsetT {
+	off := e.b.table(e.entries[base:])
+	e.entries = e.entries[:base]
+	return off
 }
 
 // reference builds a string, vector or table and returns its offset.
-func (e *encoder) reference(typ *reflection.Type, v reflect.Value, children []Selection, path string) (flatbuffers.UOffsetT, error) {
+func (e *encoder) reference(typ *reflection.Type, v reflect.Value, children []Selection) (flatbuffers.UOffsetT, error) {
 	switch typ.Kind {
 	case reflection.KindString:
 		if !typ.Text {
-			return e.b.CreateString(v.String()), nil
+			return e.b.string(v.String()), nil
 		}
 		b, err := marshalText(v)
 		if err != nil {
-			return 0, fmt.Errorf("%s: %w", path, err)
-		}
-		return e.b.CreateByteString(b), nil
-	case reflection.KindVector:
-		return e.vector(typ, v, children, path)
-	default:
-		return e.table(typ.Table, v, children, path)
-	}
-}
-
-func (e *encoder) vector(typ *reflection.Type, v reflect.Value, children []Selection, path string) (flatbuffers.UOffsetT, error) {
-	n := v.Len()
-	elems := make([]reflect.Value, n)
-	for i := range n {
-		ev := v.Index(i)
-		if typ.Nullable {
-			if ev.IsNil() {
-				return 0, fmt.Errorf("%s.%d: nil element in a vector", path, i)
-			}
-			ev = ev.Elem()
-		}
-		elems[i] = ev
-	}
-
-	if k := typ.Elem.Kind; isScalar(k) {
-		size := scalarSize(k)
-		e.b.StartVector(size, n, size)
-		for i := n - 1; i >= 0; i-- {
-			prependScalar(e.b, k, elems[i])
-		}
-		return e.b.EndVector(n), nil
-	}
-
-	offsets := make([]flatbuffers.UOffsetT, n)
-	for i, ev := range elems {
-		off, err := e.reference(typ.Elem, ev, children, path+"."+strconv.Itoa(i))
-		if err != nil {
 			return 0, err
 		}
-		offsets[i] = off
+		return e.b.string(string(b)), nil
+	case reflection.KindVector:
+		return e.vector(typ, v, children)
+	default:
+		return e.table(v, children)
 	}
-	return e.offsets(offsets), nil
 }
 
-func (e *encoder) offsets(offsets []flatbuffers.UOffsetT) flatbuffers.UOffsetT {
-	e.b.StartVector(flatbuffers.SizeUOffsetT, len(offsets), flatbuffers.SizeUOffsetT)
-	for i := len(offsets) - 1; i >= 0; i-- {
-		e.b.PrependUOffsetT(offsets[i])
+func (e *encoder) vector(typ *reflection.Type, v reflect.Value, children []Selection) (flatbuffers.UOffsetT, error) {
+	n := v.Len()
+	if typ.Nullable {
+		for i := range n {
+			if v.Index(i).IsNil() {
+				return 0, at(strconv.Itoa(i), errors.New("nil element in a vector"))
+			}
+		}
 	}
-	return e.b.EndVector(len(offsets))
+	elem := func(i int) reflect.Value {
+		if typ.Nullable {
+			return v.Index(i).Elem()
+		}
+		return v.Index(i)
+	}
+
+	if typ.Elem.Kind == reflection.KindUByte && v.Kind() == reflect.Slice && !typ.Nullable {
+		return e.b.byteVector(v.Bytes()), nil
+	}
+	if k := typ.Elem.Kind; isScalar(k) {
+		size := scalarSize(k)
+		e.b.startVector(size, n)
+		for i := n - 1; i >= 0; i-- {
+			e.b.scalar(size, scalarBits(k, elem(i)))
+		}
+		return e.b.endVector(n), nil
+	}
+
+	base := len(e.offs)
+	for i := range n {
+		off, err := e.reference(typ.Elem, elem(i), children)
+		if err != nil {
+			return 0, at(strconv.Itoa(i), err)
+		}
+		e.offs = append(e.offs, off)
+	}
+	off := e.b.offsets(e.offs[base:])
+	e.offs = e.offs[:base]
+	return off, nil
 }
 
 func marshalText(v reflect.Value) ([]byte, error) {
@@ -219,30 +203,22 @@ func scalarSize(k reflection.Kind) int {
 	}
 }
 
-func prependScalar(b *flatbuffers.Builder, k reflection.Kind, v reflect.Value) {
+// scalarBits returns the value's little-endian bits; only a zero value has none set.
+func scalarBits(k reflection.Kind, v reflect.Value) uint64 {
 	switch k {
 	case reflection.KindBool:
-		b.PrependBool(v.Bool())
-	case reflection.KindByte:
-		b.PrependInt8(int8(v.Int()))
-	case reflection.KindShort:
-		b.PrependInt16(int16(v.Int()))
-	case reflection.KindInt:
-		b.PrependInt32(int32(v.Int()))
-	case reflection.KindLong:
-		b.PrependInt64(v.Int())
-	case reflection.KindUByte:
-		b.PrependUint8(uint8(v.Uint()))
-	case reflection.KindUShort:
-		b.PrependUint16(uint16(v.Uint()))
-	case reflection.KindUInt:
-		b.PrependUint32(uint32(v.Uint()))
-	case reflection.KindULong:
-		b.PrependUint64(v.Uint())
+		if v.Bool() {
+			return 1
+		}
+		return 0
+	case reflection.KindByte, reflection.KindShort, reflection.KindInt, reflection.KindLong:
+		return uint64(v.Int()) // the low bytes of a sign-extended value are the value
 	case reflection.KindFloat:
-		b.PrependFloat32(float32(v.Float()))
+		return uint64(math.Float32bits(float32(v.Float())))
 	case reflection.KindDouble:
-		b.PrependFloat64(v.Float())
+		return math.Float64bits(v.Float())
+	default:
+		return v.Uint()
 	}
 }
 

@@ -24,9 +24,14 @@ type reader struct {
 
 func (r *reader) check(pos, size uint64) error {
 	if pos+size > uint64(len(r.buf)) {
-		return fmt.Errorf("%d bytes at offset %d are outside the %d-byte buffer", size, pos, len(r.buf))
+		return r.outside(pos, size)
 	}
 	return nil
+}
+
+// outside is apart so that check is inlined.
+func (r *reader) outside(pos, size uint64) error {
+	return fmt.Errorf("%d bytes at offset %d are outside the %d-byte buffer", size, pos, len(r.buf))
 }
 
 func (r *reader) u8(pos int) (uint8, error) {
@@ -124,10 +129,10 @@ func (r *reader) str(pos int) ([]byte, error) {
 	return r.buf[start:end], nil
 }
 
-func (r *reader) enter(path string) error {
+func (r *reader) enter() error {
 	r.depth++
 	if r.depth > maxDepth {
-		return fmt.Errorf("%s: nesting deeper than %d levels", path, maxDepth)
+		return fmt.Errorf("nesting deeper than %d levels", maxDepth)
 	}
 	return nil
 }
@@ -135,16 +140,16 @@ func (r *reader) enter(path string) error {
 func (r *reader) leave() { r.depth-- }
 
 // fits checks the object budget for n more objects, before anything is allocated.
-func (r *reader) fits(n int, path string) error {
+func (r *reader) fits(n int) error {
 	if r.objects+n > maxObjects {
-		return fmt.Errorf("%s: more than %d objects", path, maxObjects)
+		return fmt.Errorf("more than %d objects", maxObjects)
 	}
 	return nil
 }
 
 // reserve takes n objects from the budget.
-func (r *reader) reserve(n int, path string) error {
-	if err := r.fits(n, path); err != nil {
+func (r *reader) reserve(n int) error {
+	if err := r.fits(n); err != nil {
 		return err
 	}
 	r.objects += n

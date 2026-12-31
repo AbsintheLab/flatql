@@ -73,6 +73,13 @@ e.Mutation("createUser", func(ctx context.Context, in CreateUserInput) (User, er
 e.Field("User.posts", func(ctx context.Context, users []User) ([][]Post, error) { ... })
 ```
 
+Wrapping a function in `flatql.Func` is optional and changes nothing but speed: requests
+then call it directly instead of through reflection.
+
+```go
+e.Query("user", flatql.Func(getUser))
+```
+
 Existing use cases register unchanged: any value with
 `Perform(ctx context.Context, input I) O`, where `O.Data` is the result,
 `O.Failed() error` the failure, and an optional `O.HTTPStatus() int` a success status

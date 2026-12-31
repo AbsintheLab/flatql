@@ -13,6 +13,7 @@ type document struct {
 	mutation bool
 	roots    []node
 	vars     []string // every variable the document names, checked on each bind
+	fields   []Field  // roots merged once, without inputs; nil when directives need each request's variables
 }
 
 // node is one field of the expanded selection tree, before directives and merging,
@@ -39,6 +40,7 @@ type validator struct {
 	expanding []string // fragments being expanded, to detect cycles
 	count     int      // selections visited, fields and spreads
 	vars      map[string]bool
+	directive bool // some selection has @include or @skip
 }
 
 func (p *Parser) validate(w *wireDocument) (*document, *Error) {
@@ -75,6 +77,9 @@ func (p *Parser) validate(w *wireDocument) (*document, *Error) {
 	d := &document{mutation: w.Mutation, roots: roots}
 	for name := range v.vars {
 		d.vars = append(d.vars, name)
+	}
+	if !v.directive {
+		d.fields = (&binder{}).fields(roots)
 	}
 	slices.Sort(d.vars) // the first missing variable reported is then stable
 	return d, nil
@@ -212,6 +217,7 @@ func (v *validator) resolve(s *wireSelection, parent *reflection.Plan, path []st
 // conds adds the selection's directives to those inherited from enclosing spreads.
 // The three-index slices force a copy, so siblings never share a backing array.
 func (v *validator) conds(conds []cond, s *wireSelection) []cond {
+	v.directive = v.directive || s.Include != "" || s.Skip != ""
 	if s.Include != "" {
 		conds = append(conds[:len(conds):len(conds)], cond{s.Include, true})
 		v.vars[s.Include] = true

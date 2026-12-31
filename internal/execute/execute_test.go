@@ -229,7 +229,7 @@ func TestRunConcurrent(t *testing.T) {
 					t.Errorf("roots %q", got)
 					return
 				}
-				if _, err := res.Encode(); err != nil {
+				if _, err := encoded(res); err != nil {
 					t.Error(err)
 					return
 				}
@@ -245,7 +245,7 @@ func TestRunEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	buf, err := res.Encode()
+	buf, err := encoded(res)
 	if err != nil {
 		t.Fatal(err)
 	}

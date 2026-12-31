@@ -199,3 +199,6 @@ middleware, logging, metrics and tracing.
   error)` for a batched field. The `Perform` form stays; only it can set a success
   status with `HTTPStatus()`. The input must be a named type, since `FBS()` names its
   table after it (2026-12-21).
+- **D-18** `flatql.Func(fn)` is an optional wrapper for the function form of D-17. Its
+  types are known at compile time, so requests call it without `reflect.Value.Call`.
+  Schema and answers are the same as registering `fn` (2026-12-31).

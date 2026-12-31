@@ -15,7 +15,7 @@ func TestResultEncode(t *testing.T) {
 		fx := newFixture(t)
 		res := mustExecute(t, fx.executor(false), context.Background(),
 			query(fx.root(false, "users", nil, sel(fx.user, "name"), sel(fx.user, "posts", sel(fx.post, "title")))))
-		buf, err := res.Encode()
+		buf, err := encoded(res)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,7 +37,7 @@ func TestResultEncode(t *testing.T) {
 		fx := newFixture(t)
 		res := mustExecute(t, fx.executor(false), context.Background(),
 			query(fx.root(false, "users", nil, sel(fx.user, "name"), sel(fx.user, "bad", sel(fx.post, "title")))))
-		buf, err := res.Encode()
+		buf, err := encoded(res)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -78,7 +78,7 @@ func TestResultEncode(t *testing.T) {
 				t.Fatal("isolate must not modify Result.Responses")
 			}
 
-			buf, err := res.Encode()
+			buf, err := encoded(res)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -93,13 +93,13 @@ func TestBatchMemo(t *testing.T) {
 
 	// A parent already resolved in an earlier batch is not passed again.
 	fx2 := newFixture(t)
-	r := &run{ctx: context.Background(), memo: map[memoKey]memoEntry{}}
+	r := &run{ctx: context.Background(), memo: map[*reflection.Field]*memo{}}
 	u := reflect.New(reflect.TypeFor[User]()).Elem()
 	u.Set(reflect.ValueOf(User{Name: "eve"}))
 	pf := field(fx2.user, "posts")
 	for range 2 {
 		tree := []wire.Selection{{Field: pf, Children: []wire.Selection{sel(fx2.post, "title")}}}
-		if _, err := r.resolve(u, &reflection.Type{Kind: reflection.KindTable, Table: fx2.user}, tree, []string{"user"}); err != nil {
+		if _, err := r.resolve(u, &reflection.Type{Kind: reflection.KindTable, Table: fx2.user}, tree, path{name: "user"}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -180,7 +180,7 @@ func TestBatchFailure(t *testing.T) {
 
 	t.Run("lookup guards", func(t *testing.T) {
 		fx := newFixture(t)
-		r := &run{memo: map[memoKey]memoEntry{}}
+		r := &run{memo: map[*reflection.Field]*memo{}}
 		pf := field(fx.user, "posts")
 		if _, err := r.lookup(pf, reflect.ValueOf(User{})); err == nil {
 			t.Fatal("unaddressable parent: want an error")

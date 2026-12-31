@@ -63,9 +63,9 @@ func jsonValue(typ *reflection.Type, v reflect.Value, sel []Selection, lookup Lo
 		for _, s := range sel {
 			f := s.Field
 			fpath := join(path, f.Name)
-			fv, err := fieldValue(f, v, lookup, fpath)
+			fv, err := fieldValue(f, v, lookup)
 			if err != nil {
-				return nil, err
+				return nil, at(fpath, err)
 			}
 			if !fv.IsValid() {
 				continue // a failed resolver field; its error is in the response

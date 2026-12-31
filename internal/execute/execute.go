@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"sync"
 
 	"github.com/AbsintheLab/flatql/internal/reflection"
 	"github.com/AbsintheLab/flatql/internal/request"
@@ -29,35 +30,60 @@ func New(p *request.Parser, devMode bool) *Executor {
 // encoder, FlatBuffers or dev-mode JSON, can write them.
 type Result struct {
 	Responses []wire.Response
-	Lookup    wire.Lookup
+	Lookup    wire.Lookup // nil when the request selected no resolver field
 	dev       bool
 	statuses  []int // success status of every successful root field
+
+	// Kept here so the common request, one operation with one root field, costs one
+	// allocation.
+	run      run
+	response [1]wire.Response
+	scratch  request.Scratch
+}
+
+var resultPool = sync.Pool{New: func() any { return new(Result) }}
+
+// Release returns r to a pool once its responses are written. It is optional: a result
+// that is not released is garbage collected.
+func (r *Result) Release() {
+	*r = Result{} // the pool must not hold the request's values
+	resultPool.Put(r)
 }
 
 // run is the state of one request.
 type run struct {
 	ctx      context.Context
 	dev      bool
-	memo     map[memoKey]memoEntry
+	memo     map[*reflection.Field]*memo
 	statuses []int
+
+	status   [1]int            // first backing array of statuses
+	data     [1]wire.RootValue // first backing array of one response's Data
+	dataUsed bool
 }
 
 // Run parses and executes body. It returns an error only when ctx is done; every
 // other failure is a problem inside the responses.
 func (x *Executor) Run(ctx context.Context, body []byte) (*Result, error) {
-	results, err := x.parser.Parse(body)
-	return x.execute(ctx, results, err)
+	res := resultPool.Get().(*Result)
+	results, err := x.parser.ParseInto(&res.scratch, body)
+	return x.executeInto(res, ctx, results, err)
 }
 
-func (x *Executor) execute(ctx context.Context, results []request.Result, parseErr error) (*Result, error) {
-	r := &run{ctx: ctx, dev: x.dev, memo: map[memoKey]memoEntry{}}
-	res := &Result{Lookup: r.lookup, dev: x.dev}
+func (x *Executor) executeInto(res *Result, ctx context.Context, results []request.Result, parseErr error) (*Result, error) {
+	res.dev = x.dev
+	res.run.ctx, res.run.dev = ctx, x.dev
+	r := &res.run
+	r.statuses = r.status[:0]
 	if parseErr != nil {
 		res.Responses = []wire.Response{{Errors: []wire.Error{badRequest(parseErr.Error(), nil)}}}
 		return res, nil
 	}
 
-	res.Responses = make([]wire.Response, len(results))
+	res.Responses = res.response[:]
+	if len(results) != 1 {
+		res.Responses = make([]wire.Response, len(results))
+	}
 	for i, pr := range results {
 		if pr.Err != nil {
 			res.Responses[i] = wire.Response{Errors: []wire.Error{badRequest(pr.Err.Detail, pr.Err.Path)}}
@@ -70,6 +96,9 @@ func (x *Executor) execute(ctx context.Context, results []request.Result, parseE
 		res.Responses[i] = resp
 	}
 	res.statuses = r.statuses
+	if r.memo != nil {
+		res.Lookup = r.lookup
+	}
 	return res, nil
 }
 
@@ -82,19 +111,27 @@ func (r *run) operation(op *request.Operation) (wire.Response, error) {
 		if err := r.ctx.Err(); err != nil {
 			return wire.Response{}, err
 		}
-		path := []string{f.Op.Name}
 		data, status, prob := r.call(f.Op, f.Input)
 		if prob != nil {
-			resp.Errors = append(resp.Errors, withPath(*prob, path))
+			resp.Errors = append(resp.Errors, withPath(*prob, []string{f.Op.Name}))
 			continue
 		}
 		r.statuses = append(r.statuses, status)
-		if v, ok := deref(data, f.Op.DataOptional); ok {
-			errs, err := r.resolve(v, &f.Op.Data, f.Selection, path)
+		if v, ok := deref(data, f.Op.DataOptional); ok && resolves(f.Selection) {
+			if !v.CanAddr() {
+				// Copied, so every parent below has a stable address for the memo.
+				data = reflect.New(v.Type()).Elem()
+				data.Set(v)
+				v = data
+			}
+			errs, err := r.resolve(v, &f.Op.Data, f.Selection, path{name: f.Op.Name})
 			if err != nil {
 				return wire.Response{}, err
 			}
 			resp.Errors = append(resp.Errors, errs...)
+		}
+		if resp.Data == nil && !r.dataUsed {
+			resp.Data, r.dataUsed = r.data[:0], true
 		}
 		resp.Data = append(resp.Data, wire.RootValue{Op: f.Op, Value: data, Selection: f.Selection})
 	}
@@ -107,10 +144,9 @@ type (
 )
 
 // call runs one Perform. A panic is recovered into a 500 problem: fasthttp does not
-// recover handler panics, so one bad use case would stop the server. Data is copied
-// into an addressable value, so every parent below it has a stable address for the
-// memo. status is the output's 2xx HTTPStatus(), or 200; the value's method set
-// excludes pointer-receiver methods, so those are ignored.
+// recover handler panics, so one bad use case would stop the server. status is the
+// output's 2xx HTTPStatus(), or 200; the value's method set excludes pointer-receiver
+// methods, so those are ignored.
 func (r *run) call(op *reflection.Operation, in reflect.Value) (data reflect.Value, status int, prob *wire.Error) {
 	defer func() {
 		if v := recover(); v != nil {
@@ -118,7 +154,15 @@ func (r *run) call(op *reflection.Operation, in reflect.Value) (data reflect.Val
 			data, status, prob = reflect.Value{}, 0, &p
 		}
 	}()
-	res := op.Perform.Call([]reflect.Value{reflect.ValueOf(r.ctx), in})
+	if op.Direct != nil {
+		d, err := op.Direct(r.ctx, in)
+		if !isNil(err) {
+			p := r.problem(err)
+			return reflect.Value{}, 0, &p
+		}
+		return d, http.StatusOK, nil
+	}
+	res := op.Call(reflect.ValueOf(&r.ctx).Elem(), in)
 	var d reflect.Value
 	status = http.StatusOK
 	if op.Func {
@@ -129,23 +173,20 @@ func (r *run) call(op *reflection.Operation, in reflect.Value) (data reflect.Val
 		}
 		d = res[0]
 	} else {
-		out := res[0].Interface()
-		if f, ok := out.(failer); ok && op.HasFailed {
-			if err := f.Failed(); !isNil(err) {
+		if op.HasFailed {
+			if err := res[0].Interface().(failer).Failed(); !isNil(err) {
 				p := r.problem(err)
 				return reflect.Value{}, 0, &p
 			}
 		}
-		if s, ok := out.(httpStatus); ok {
-			if v := s.HTTPStatus(); v >= 200 && v <= 299 {
+		if op.HasStatus {
+			if v := res[0].Interface().(httpStatus).HTTPStatus(); v >= 200 && v <= 299 {
 				status = v
 			}
 		}
 		d = res[0].FieldByIndex(op.DataIndex)
 	}
-	data = reflect.New(d.Type()).Elem()
-	data.Set(d)
-	return data, status, nil
+	return d, status, nil
 }
 
 // isNil treats an error holding a nil pointer as no error: a Failure field of a

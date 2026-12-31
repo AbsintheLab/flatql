@@ -73,12 +73,11 @@ func encodeBytes(t *testing.T, p *reflection.Plan, v any, sel []Selection, looku
 	t.Helper()
 	e := newEncoder(lookup)
 	defer e.release()
-	off, err := e.table(p, reflect.ValueOf(v), sel, "")
+	off, err := e.table(reflect.ValueOf(v), sel)
 	if err != nil {
 		return nil, err
 	}
-	e.b.Finish(off)
-	return bytes.Clone(e.b.FinishedBytes()), nil
+	return bytes.Clone(e.b.finish(off)), nil
 }
 
 // encodeTable encodes v as the buffer root and returns it through the official reader.

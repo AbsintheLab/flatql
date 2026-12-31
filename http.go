@@ -36,18 +36,19 @@ func (e *Engine) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	status, contentType, out := e.handle(r.Context(), body, r.Header.Get("Accept"))
-	if contentType != "" {
-		w.Header().Set("Content-Type", contentType)
-	}
-	w.WriteHeader(status)
-	if out != nil {
-		// A write error means the client is gone. The status is already sent, so the
-		// handler can only stop.
-		if _, err := w.Write(out); err != nil {
-			return
+	e.handle(r.Context(), body, r.Header.Get("Accept"), func(status int, contentType string, out []byte) {
+		if contentType != "" {
+			w.Header().Set("Content-Type", contentType)
 		}
-	}
+		w.WriteHeader(status)
+		if out != nil {
+			// A write error means the client is gone. The status is already sent, so the
+			// handler can only stop.
+			if _, err := w.Write(out); err != nil {
+				return
+			}
+		}
+	})
 }
 
 // FastHTTP serves fasthttp, and Fiber v3, which accepts fasthttp handlers. The
@@ -58,37 +59,39 @@ func (e *Engine) FastHTTP(ctx *fasthttp.RequestCtx) {
 		ctx.SetStatusCode(http.StatusMethodNotAllowed)
 		return
 	}
-	status, contentType, out := e.handle(ctx, ctx.PostBody(), string(ctx.Request.Header.Peek("Accept")))
-	if contentType != "" {
-		ctx.SetContentType(contentType)
-	}
-	ctx.SetStatusCode(status)
-	ctx.SetBody(out)
+	e.handle(ctx, ctx.PostBody(), string(ctx.Request.Header.Peek("Accept")), func(status int, contentType string, out []byte) {
+		if contentType != "" {
+			ctx.SetContentType(contentType)
+		}
+		ctx.SetStatusCode(status)
+		ctx.SetBody(out) // copies
+	})
 }
 
-// handle runs one request for both servers and returns the status, content type and
-// body. The status comes after encoding, because encoding may turn a root field that
-// cannot be written into an error.
-func (e *Engine) handle(ctx context.Context, body []byte, accept string) (int, string, []byte) {
+// handle runs one request for both servers and calls send once with the status, content
+// type and body, which send must not keep. The status comes after encoding, because
+// encoding may turn a root field that cannot be written into an error.
+func (e *Engine) handle(ctx context.Context, body []byte, accept string, send func(status int, contentType string, out []byte)) {
 	x, err := e.executor()
 	if err != nil {
-		return http.StatusInternalServerError, "", nil
+		send(http.StatusInternalServerError, "", nil)
+		return
 	}
 	res, err := x.Run(ctx, body)
 	if err != nil {
-		return http.StatusServiceUnavailable, "", nil
+		send(http.StatusServiceUnavailable, "", nil)
+		return
 	}
 
-	contentType := contentFlatQL
-	var out []byte
 	if e.cfg.DevMode && strings.Contains(accept, contentJSON) {
-		contentType = contentJSON
-		out, err = wire.JSON(res.Responses, res.Lookup)
+		var out []byte
+		if out, err = wire.JSON(res.Responses, res.Lookup); err == nil {
+			send(res.Status(), contentJSON, out)
+		}
 	} else {
-		out, err = res.Encode()
+		err = res.Encode(func(out []byte) { send(res.Status(), contentFlatQL, out) })
 	}
 	if err != nil {
-		return http.StatusInternalServerError, "", nil
+		send(http.StatusInternalServerError, "", nil)
 	}
-	return res.Status(), contentType, out
 }

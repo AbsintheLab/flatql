@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -197,3 +198,76 @@ func BenchmarkServe(b *testing.B) {
 	// Alternating documents through a one-entry cache: parsing and validation every time.
 	b.Run("flatql/user-cold", run(f.cold, "/wire", f.coldA, f.coldB))
 }
+
+// BenchmarkRoundTrip measures a request as its client sees it: over loopback HTTP with
+// keep-alive, until every selected field was read from the answer. The JSON client
+// unmarshals into the DTO; the flatQL client reads the fields from the buffer.
+func BenchmarkRoundTrip(b *testing.B) {
+	f := newBench(b)
+	run := func(h http.Handler, path string, body []byte, read func([]byte) error) func(*testing.B) {
+		return func(b *testing.B) {
+			srv := httptest.NewServer(h)
+			defer srv.Close()
+			b.ReportAllocs()
+			for b.Loop() {
+				resp, err := srv.Client().Post(srv.URL+path, "", bytes.NewReader(body))
+				if err != nil {
+					b.Fatal(err)
+				}
+				out, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err != nil || resp.StatusCode != http.StatusOK {
+					b.Fatal(resp.StatusCode, err)
+				}
+				if err := read(out); err != nil {
+					b.Fatal(err)
+				}
+			}
+		}
+	}
+
+	readUser := func(out []byte) error {
+		data, err := testbody.Data(out)
+		if err != nil {
+			return err
+		}
+		u := testbody.Child(data, 0)
+		benchSink = testbody.UserDTO{ID: u.GetInt32Slot(testbody.Slot(0), 0), Name: testbody.String(u, 1), Email: testbody.String(u, 2)}
+		return nil
+	}
+	readUsers := func(out []byte) error {
+		data, err := testbody.Data(out)
+		if err != nil {
+			return err
+		}
+		users := make([]testbody.UserPostsDTO, testbody.Len(data, 1))
+		for i := range users {
+			u := testbody.Table(data, 1, i)
+			posts := make([]testbody.PostDTO, testbody.Len(u, 5))
+			for j := range posts {
+				posts[j].Title = testbody.String(testbody.Table(u, 5, j), 1)
+			}
+			users[i] = testbody.UserPostsDTO{ID: u.GetInt32Slot(testbody.Slot(0), 0), Name: testbody.String(u, 1), Posts: posts}
+		}
+		benchSink = users
+		return nil
+	}
+	jsonUser := func(out []byte) error {
+		var v struct{ User testbody.UserDTO }
+		err := json.Unmarshal(out, &v)
+		benchSink = v.User
+		return err
+	}
+	jsonUsers := func(out []byte) error {
+		var v struct{ Users []testbody.UserPostsDTO }
+		err := json.Unmarshal(out, &v)
+		benchSink = v.Users
+		return err
+	}
+	b.Run("flatql/user", run(f.engine, "/wire", f.flatUser, readUser))
+	b.Run("json/user", run(f.json, "/user", f.jsonUser, jsonUser))
+	b.Run("flatql/users", run(f.engine, "/wire", f.flatUsers, readUsers))
+	b.Run("json/users", run(f.json, "/users", f.jsonUsers, jsonUsers))
+}
+
+var benchSink any // keeps the clients' reads from being optimized away

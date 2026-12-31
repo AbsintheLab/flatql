@@ -19,6 +19,7 @@ type Operation struct {
 	DataOptional bool
 	DataIndex    []int
 	HasFailed    bool
+	HasStatus    bool // the output has HTTPStatus() int
 	Func         bool // Perform is a plain function returning (T, error), not O
 }
 
@@ -30,6 +31,7 @@ const (
 var (
 	contextType = reflect.TypeFor[context.Context]()
 	errorType   = reflect.TypeFor[error]()
+	statusType  = reflect.TypeFor[interface{ HTTPStatus() int }]()
 )
 
 func (s *Schema) AddQuery(name string, useCase any) error {
@@ -172,7 +174,7 @@ func operation(name string, useCase any) (*Operation, reflect.Type, error) {
 		return nil, nil, err
 	}
 
-	return &Operation{Name: name, Perform: m, Input: mt.In(1), DataIndex: data.Index, HasFailed: hasFailed}, data.Type, nil
+	return &Operation{Name: name, Perform: m, Input: mt.In(1), DataIndex: data.Index, HasFailed: hasFailed, HasStatus: out.Implements(statusType)}, data.Type, nil
 }
 
 // function checks the plain function form: its second result is the error, its first

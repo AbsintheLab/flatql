@@ -8,58 +8,93 @@ import (
 )
 
 type binder struct {
-	vars map[string]*wireVariable
+	vars  []wireVariable
+	index map[string]*wireVariable // set above maxScan variables
+}
+
+// maxScan bounds the variables searched linearly; a larger count is indexed, so a
+// request cannot make the search quadratic.
+const maxScan = 8
+
+// find returns the named variable, or nil.
+func (b *binder) find(name string) *wireVariable {
+	if b.index != nil {
+		return b.index[name]
+	}
+	for i := range b.vars {
+		if b.vars[i].Name == name {
+			return &b.vars[i]
+		}
+	}
+	return nil
 }
 
 // bind applies one request's variables to a cached document: it decodes root inputs,
 // drops selections by @include and @skip, and merges duplicate fields.
-// shortcut: selections are rebuilt per request even without directives; cache the merged tree per document if benchmarks ask.
 func (d *document) bind(vars []wireVariable) (*Operation, *Error) {
-	b := binder{vars: make(map[string]*wireVariable, len(vars))}
+	var b binder
+	if len(vars) > maxScan {
+		b.index = make(map[string]*wireVariable, len(vars))
+	}
 	for i := range vars {
-		if _, dup := b.vars[vars[i].Name]; dup {
+		if b.find(vars[i].Name) != nil {
 			return nil, errorf(nil, "variable %q is defined twice", vars[i].Name)
 		}
-		b.vars[vars[i].Name] = &vars[i]
+		b.vars = vars[:i+1]
+		if b.index != nil {
+			b.index[vars[i].Name] = &vars[i]
+		}
 	}
 	// Checked up front, so a missing variable is reported even under a dropped selection.
 	for _, name := range d.vars {
-		if _, ok := b.vars[name]; !ok {
+		if b.find(name) == nil {
 			return nil, errorf(nil, "variable %q is not defined", name)
 		}
 	}
 
-	op := &Operation{Mutation: d.mutation}
-	for i := range d.roots {
-		n := &d.roots[i]
+	fields := slices.Clone(d.fields)
+	if fields == nil {
+		fields = b.fields(d.roots)
+	}
+	for i := range fields {
+		in, e := b.input(&fields[i])
+		if e != nil {
+			return nil, e
+		}
+		fields[i].Input = in
+	}
+	return &Operation{Mutation: d.mutation, Fields: fields}, nil
+}
+
+// fields merges the kept roots by operation, without decoding their inputs.
+func (b *binder) fields(roots []node) []Field {
+	var out []Field
+	for i := range roots {
+		n := &roots[i]
 		if !b.keep(n.conds) {
 			continue
 		}
-		j := slices.IndexFunc(op.Fields, func(fl Field) bool { return fl.Op == n.op })
+		j := slices.IndexFunc(out, func(fl Field) bool { return fl.Op == n.op })
 		if j < 0 {
-			in, e := b.input(n)
-			if e != nil {
-				return nil, e
-			}
-			op.Fields = append(op.Fields, Field{Op: n.op, Input: in})
-			j = len(op.Fields) - 1
+			out = append(out, Field{Op: n.op, args: n.args})
+			j = len(out) - 1
 		}
 		if n.children != nil {
-			op.Fields[j].Selection = b.merge(op.Fields[j].Selection, n.children)
+			out[j].Selection = b.merge(out[j].Selection, n.children)
 		}
 	}
-	return op, nil
+	return out
 }
 
 // input decodes the root field's variable, or returns the zero input without one.
 // Duplicate root fields share their arguments (validate checks it), so one decode serves.
-func (b *binder) input(n *node) (reflect.Value, *Error) {
-	if n.args == "" {
-		return reflect.Zero(n.op.Input), nil
+func (b *binder) input(f *Field) (reflect.Value, *Error) {
+	if f.args == "" {
+		return reflect.Zero(f.Op.Input), nil
 	}
-	v, err := wire.Decode(b.vars[n.args].Input, n.op.InputPlan)
+	v, err := wire.Decode(b.find(f.args).Input, f.Op.InputPlan)
 	if err != nil {
-		return reflect.Value{}, errorf([]string{n.op.Name}, "arguments: %v", err)
+		return reflect.Value{}, errorf([]string{f.Op.Name}, "arguments: %v", err)
 	}
 	return v, nil
 }
@@ -91,7 +126,7 @@ func (b *binder) merge(dst []wire.Selection, nodes []node) []wire.Selection {
 
 func (b *binder) keep(conds []cond) bool {
 	for _, c := range conds {
-		if b.vars[c.variable].Bool != c.want {
+		if b.find(c.variable).Bool != c.want {
 			return false
 		}
 	}

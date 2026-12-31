@@ -29,7 +29,8 @@ type Operation struct {
 type Field struct {
 	Op        *reflection.Operation
 	Input     reflect.Value
-	Selection []wire.Selection
+	Selection []wire.Selection // shared by requests of a cached document: read-only
+	args      string           // variable holding the input
 }
 
 // Error is an operation error. Details never suggest names, so they do not reveal
@@ -53,11 +54,12 @@ func errorf(path []string, format string, a ...any) *Error {
 // Parse reads a request body. A malformed body or a batch over the limit fails the
 // whole request; any other problem fails only its own operation.
 func (p *Parser) Parse(body []byte) ([]Result, error) {
-	v, err := wire.Decode(body, p.requestPlan)
+	// Nothing keeps the operations' bytes after Parse: documents and inputs are decoded
+	// with copies.
+	ops, err := wire.DecodeRequest(body)
 	if err != nil {
 		return nil, fmt.Errorf("request: %w", err)
 	}
-	ops := v.Addr().Interface().(*wireRequest).Operations
 	switch {
 	case len(ops) == 0:
 		return nil, errors.New("request has no operations")

@@ -32,6 +32,14 @@ type Response struct {
 // Encode writes Batch { responses: [Response] } as the buffer root, also for a single
 // operation, so clients read one shape.
 func Encode(responses []Response, lookup Lookup) ([]byte, error) {
+	var out []byte
+	err := EncodeTo(responses, lookup, func(b []byte) { out = bytes.Clone(b) })
+	return out, err
+}
+
+// EncodeTo is Encode without the copy: send must not keep the bytes, whose memory goes
+// back to the pool when it returns. On an error send is not called.
+func EncodeTo(responses []Response, lookup Lookup, send func([]byte)) error {
 	e := newEncoder(lookup)
 	defer e.release()
 
@@ -39,45 +47,44 @@ func Encode(responses []Response, lookup Lookup) ([]byte, error) {
 	for i, r := range responses {
 		off, err := e.response(r)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		offsets[i] = off
 	}
-	list := e.offsets(offsets)
-	e.b.StartObject(1)
-	e.b.PrependUOffsetTSlot(0, list, 0)
-	e.b.Finish(e.b.EndObject())
-
-	// Copied out: the builder's memory goes back to the pool.
-	return bytes.Clone(e.b.FinishedBytes()), nil
+	send(e.b.finish(e.refs(e.b.offsets(offsets))))
+	return nil
 }
 
 func (e *encoder) response(r Response) (flatbuffers.UOffsetT, error) {
 	var data, errs flatbuffers.UOffsetT
 	if r.Data != nil {
-		entries := make([]entry, len(r.Data))
-		for i, root := range r.Data {
+		base := len(e.entries)
+		for _, root := range r.Data {
 			op := root.Op
-			entries[i] = entry{id: op.ID, typ: &op.Data, optional: op.DataOptional, value: root.Value, children: root.Selection, path: op.Name}
+			if err := e.push(op.ID, &op.Data, op.DataOptional, root.Value, root.Selection); err != nil {
+				return 0, at(op.Name, err)
+			}
 		}
-		off, err := e.object(entries)
-		if err != nil {
-			return 0, err
-		}
-		data = off
+		data = e.object(base)
 	}
 	if r.Errors != nil {
 		offsets := make([]flatbuffers.UOffsetT, len(r.Errors))
 		for i, pe := range r.Errors {
 			offsets[i] = e.problem(pe)
 		}
-		errs = e.offsets(offsets)
+		errs = e.b.offsets(offsets)
 	}
 
-	e.b.StartObject(2)
-	e.b.PrependUOffsetTSlot(0, data, 0)
-	e.b.PrependUOffsetTSlot(1, errs, 0)
-	return e.b.EndObject(), nil
+	return e.refs(data, errs), nil
+}
+
+// refs writes a table whose slots are offs, in order; 0 leaves a slot absent.
+func (e *encoder) refs(offs ...flatbuffers.UOffsetT) flatbuffers.UOffsetT {
+	base := len(e.entries)
+	for i, off := range offs {
+		e.entries = append(e.entries, entry{id: uint16(i), kind: reflection.KindTable, off: off})
+	}
+	return e.object(base)
 }
 
 func (e *encoder) problem(pe Error) flatbuffers.UOffsetT {
@@ -85,24 +92,26 @@ func (e *encoder) problem(pe Error) flatbuffers.UOffsetT {
 		if s == "" {
 			return 0
 		}
-		return e.b.CreateString(s)
+		return e.b.string(s)
 	}
 	typ, title, detail, instance := str(pe.Type), str(pe.Title), str(pe.Detail), str(pe.Instance)
 	var path flatbuffers.UOffsetT
 	if pe.Path != nil {
 		parts := make([]flatbuffers.UOffsetT, len(pe.Path))
 		for i, p := range pe.Path {
-			parts[i] = e.b.CreateString(p)
+			parts[i] = e.b.string(p)
 		}
-		path = e.offsets(parts)
+		path = e.b.offsets(parts)
 	}
 
-	e.b.StartObject(6)
-	e.b.PrependUOffsetTSlot(0, typ, 0)
-	e.b.PrependUOffsetTSlot(1, title, 0)
-	e.b.PrependInt32Slot(2, pe.Status, 0)
-	e.b.PrependUOffsetTSlot(3, detail, 0)
-	e.b.PrependUOffsetTSlot(4, instance, 0)
-	e.b.PrependUOffsetTSlot(5, path, 0)
-	return e.b.EndObject()
+	base := len(e.entries)
+	e.entries = append(e.entries,
+		entry{id: 0, kind: reflection.KindString, off: typ},
+		entry{id: 1, kind: reflection.KindString, off: title},
+		entry{id: 2, kind: reflection.KindInt, bits: uint64(pe.Status)},
+		entry{id: 3, kind: reflection.KindString, off: detail},
+		entry{id: 4, kind: reflection.KindString, off: instance},
+		entry{id: 5, kind: reflection.KindVector, off: path},
+	)
+	return e.object(base)
 }

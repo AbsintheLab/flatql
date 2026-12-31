@@ -3,6 +3,7 @@ package wire
 import (
 	"bytes"
 	"encoding"
+	"errors"
 	"fmt"
 	"math"
 	"reflect"
@@ -23,25 +24,25 @@ func Decode(buf []byte, p *reflection.Plan) (reflect.Value, error) {
 		return reflect.Value{}, fmt.Errorf("root: %w", err)
 	}
 	v := reflect.New(p.Go).Elem()
-	if err := r.decodeTable(pos, p, v, p.Name); err != nil {
-		return reflect.Value{}, err
+	if err := r.decodeTable(pos, p, v); err != nil {
+		return reflect.Value{}, at(p.Name, err)
 	}
 	return v, nil
 }
 
-func (r *reader) decodeTable(pos int, p *reflection.Plan, v reflect.Value, path string) error {
-	if err := r.enter(path); err != nil {
+func (r *reader) decodeTable(pos int, p *reflection.Plan, v reflect.Value) error {
+	if err := r.enter(); err != nil {
 		return err
 	}
 	defer r.leave()
-	if err := r.reserve(1, path); err != nil {
+	if err := r.reserve(1); err != nil {
 		return err
 	}
 	t, err := r.table(pos)
 	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return err
 	}
-	if err := r.unknownSlots(t, p, path); err != nil {
+	if err := r.unknownSlots(t, p); err != nil {
 		return err
 	}
 
@@ -51,22 +52,21 @@ func (r *reader) decodeTable(pos int, p *reflection.Plan, v reflect.Value, path 
 		if f.Index == nil || !ok {
 			continue
 		}
-		fpath := join(path, f.Name)
 		size := flatbuffers.SizeUOffsetT
 		if isScalar(f.Type.Kind) {
 			size = scalarSize(f.Type.Kind)
 		}
 		if off+size > t.size {
-			return fmt.Errorf("%s: field outside its table", fpath)
+			return at(f.Name, errors.New("field outside its table"))
 		}
-		fv := v.FieldByIndex(f.Index)
+		fv := v.Field(f.Index[0])
 		if f.Optional {
 			ptr := reflect.New(fv.Type().Elem())
 			fv.Set(ptr)
 			fv = ptr.Elem()
 		}
-		if err := r.value(&f.Type, t.pos+off, fv, fpath); err != nil {
-			return err
+		if err := r.value(&f.Type, t.pos+off, fv); err != nil {
+			return at(f.Name, err)
 		}
 	}
 	return nil
@@ -74,10 +74,10 @@ func (r *reader) decodeTable(pos int, p *reflection.Plan, v reflect.Value, path 
 
 // unknownSlots rejects values in slots that are not struct fields of the plan, like
 // GraphQL rejects unknown arguments.
-func (r *reader) unknownSlots(t table, p *reflection.Plan, path string) error {
+func (r *reader) unknownSlots(t table, p *reflection.Plan) error {
 	for id := 0; 4+2*id+2 <= t.vtSize; id++ {
 		if _, ok := r.slot(t, id); ok && !hasSlot(p, id) {
-			return fmt.Errorf("%s: slot %d is not a field of %s", path, id, p.Name)
+			return fmt.Errorf("slot %d is not a field of %s", id, p.Name)
 		}
 	}
 	return nil
@@ -85,56 +85,53 @@ func (r *reader) unknownSlots(t table, p *reflection.Plan, path string) error {
 
 // shortcut: linear scan, O(fields × slots) per table; add a per-plan ID index if benchmarks ask.
 func hasSlot(p *reflection.Plan, id int) bool {
-	for _, f := range p.Fields {
-		if f.Index != nil && int(f.ID) == id {
+	for i := range p.Fields {
+		if f := &p.Fields[i]; f.Index != nil && int(f.ID) == id {
 			return true
 		}
 	}
 	return false
 }
 
-func (r *reader) value(typ *reflection.Type, pos int, v reflect.Value, path string) error {
+func (r *reader) value(typ *reflection.Type, pos int, v reflect.Value) error {
 	if isScalar(typ.Kind) {
-		if err := r.scalar(typ.Kind, pos, v); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-		return nil
+		return r.scalar(typ.Kind, pos, v)
 	}
 	target, err := r.deref(pos)
 	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return err
 	}
 
 	switch typ.Kind {
 	case reflection.KindString:
 		s, err := r.str(target)
 		if err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+			return err
 		}
 		if !typ.Text {
 			v.SetString(string(s))
 			return nil
 		}
 		if err := v.Addr().Interface().(encoding.TextUnmarshaler).UnmarshalText(bytes.Clone(s)); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+			return err
 		}
 		return nil
 	case reflection.KindVector:
-		return r.vector(typ, target, v, path)
+		return r.vector(typ, target, v)
 	default:
-		return r.decodeTable(target, typ.Table, v, path)
+		return r.decodeTable(target, typ.Table, v)
 	}
 }
 
-func (r *reader) vector(typ *reflection.Type, pos int, v reflect.Value, path string) error {
-	if err := r.enter(path); err != nil {
+func (r *reader) vector(typ *reflection.Type, pos int, v reflect.Value) error {
+	if err := r.enter(); err != nil {
 		return err
 	}
 	defer r.leave()
 
 	n32, err := r.u32(pos)
 	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return err
 	}
 	n, start := int(n32), pos+4
 	elem := typ.Elem
@@ -145,16 +142,16 @@ func (r *reader) vector(typ *reflection.Type, pos int, v reflect.Value, path str
 	}
 	// Checked before allocating: the declared length must fit in the remaining bytes.
 	if err := r.check(uint64(start), uint64(n32)*uint64(size)); err != nil {
-		return fmt.Errorf("%s: vector of %d elements: %w", path, n, err)
+		return fmt.Errorf("vector of %d elements: %w", n, err)
 	}
 	if typ.FixedLen > 0 && n != typ.FixedLen {
-		return fmt.Errorf("%s: fixed array needs %d elements, got %d", path, typ.FixedLen, n)
+		return fmt.Errorf("fixed array needs %d elements, got %d", typ.FixedLen, n)
 	}
 	switch {
 	case elem.Kind == reflection.KindString:
-		err = r.reserve(n, path)
+		err = r.reserve(n)
 	case !scalar:
-		err = r.fits(n, path) // tables take their own share when decoded
+		err = r.fits(n) // tables take their own share when decoded
 	}
 	if err != nil {
 		return err
@@ -174,8 +171,8 @@ func (r *reader) vector(typ *reflection.Type, pos int, v reflect.Value, path str
 			ev.Set(ptr)
 			ev = ptr.Elem()
 		}
-		if err := r.value(elem, start+i*size, ev, path+"."+strconv.Itoa(i)); err != nil {
-			return err
+		if err := r.value(elem, start+i*size, ev); err != nil {
+			return at(strconv.Itoa(i), err)
 		}
 	}
 	return nil

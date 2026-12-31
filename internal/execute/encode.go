@@ -10,14 +10,14 @@ import (
 // one value cannot be written (a nil []*T element, a failing MarshalText), so on
 // failure each root field is tried alone and the failing ones become 500 problems.
 // Failures are rare, so the normal path encodes once. The isolated responses replace
-// Responses, so Status reflects the errors that encoding added.
-func (r *Result) Encode() ([]byte, error) {
-	buf, err := wire.Encode(r.Responses, r.Lookup)
-	if err == nil {
-		return buf, nil
+// Responses, so Status reflects the errors that encoding added. send gets the bytes
+// once, already with that Status, and must not keep them.
+func (r *Result) Encode(send func([]byte)) error {
+	if err := wire.EncodeTo(r.Responses, r.Lookup, send); err == nil {
+		return nil
 	}
 	r.Responses = r.isolate()
-	return wire.Encode(r.Responses, r.Lookup)
+	return wire.EncodeTo(r.Responses, r.Lookup, send)
 }
 
 // isolate returns a copy of the responses without the root fields that fail to encode,
